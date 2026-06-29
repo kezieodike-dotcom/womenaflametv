@@ -1,0 +1,6 @@
+{
+  "name": "Women Aflame TV",
+  "description": "Premium Christian streaming and ministry platform amplifying the voices of women in ministry, featuring live streaming, conferences, devotional resources, and community engagement.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
