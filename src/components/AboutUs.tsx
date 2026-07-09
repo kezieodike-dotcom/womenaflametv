@@ -23,6 +23,17 @@ export default function AboutUs() {
         </p>
       </div>
 
+      {/* Anchoring Scripture — Habakkuk 2:14 */}
+      <div className="glass-panel-glow rounded-3xl p-8 md:p-10 max-w-3xl mx-auto mb-12 text-center space-y-4">
+        <BookOpen className="h-6 w-6 text-orange-400 mx-auto" />
+        <p className="font-serif text-lg sm:text-2xl italic leading-relaxed text-slate-100">
+          "But [the time is coming when] the earth shall be filled with the knowledge of the glory of the Lord as waters cover the sea."
+        </p>
+        <p className="text-[11px] font-black font-mono uppercase tracking-widest text-orange-400">
+          Habakkuk 2:14 &middot; AMP
+        </p>
+      </div>
+
       {/* Vision & Mission Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-5xl mx-auto mb-10">
 
@@ -53,19 +64,19 @@ export default function AboutUs() {
           <span className="text-[10px] font-black font-mono text-orange-400 tracking-widest uppercase">Founding Anchor</span>
           <h3 className="text-2xl font-black text-white font-serif leading-snug">Why Women Aflame TV Exists</h3>
           <p className="text-sm text-slate-400 leading-relaxed">
-            Gospel media networks are abundant, but there remains a strategic need to amplify the unique apostolic, maternal, and coaching perspectives of anointed women leaders in ministry.
+            Women Aflame TV is a Christian media platform dedicated to transforming lives through the gospel by publishing Christ-centered video content from the materials of some women in ministry, as inspired by the Holy Spirit.
           </p>
           <p className="text-sm text-slate-400 leading-relaxed">
-            By aggregating video-on-demand sermons, prayer Summit nurseries, daily devotions, and virtual conferences, we present believers with a comprehensive repository of theological wisdom that equips wives, mothers, single daughters, and world-class professionals to step fearlessly into divine assignments.
+            Our videos are original and produced exclusively by our team. Each work is thoughtfully rearranged with unique editing to bring out the very best from the message — all with the purpose of edifying, equipping, educating, and inspiring our audience.
           </p>
         </div>
 
         <div className="lg:col-span-5 grid grid-cols-2 gap-4">
           {[
-            { label: "100%", detail: "Christ-Centered", icon: "✝️" },
-            { label: "47+", detail: "Nations Reached", icon: "🌍" },
-            { label: "Revival", detail: "Focused Altars", icon: "🔥" },
-            { label: "Strategic", detail: "Mentorship Support", icon: "🎯" }
+            { label: "Edify", detail: "Build Up in Faith", icon: "🔥" },
+            { label: "Equip", detail: "For the Assignment", icon: "🛡️" },
+            { label: "Educate", detail: "In the Word", icon: "📖" },
+            { label: "Inspire", detail: "Toward Purpose", icon: "✨" }
           ].map((item, idx) => (
             <div key={idx} className="glass-card rounded-2xl p-5 text-center space-y-1.5">
               <span className="block text-xl">{item.icon}</span>
@@ -101,39 +112,18 @@ export default function AboutUs() {
         </div>
       </section>
 
-      {/* Leadership Team */}
-      <section className="space-y-7 max-w-4xl mx-auto">
-        <div className="text-center space-y-2">
-          <p className="text-[10px] font-mono uppercase tracking-widest text-slate-600">The People Behind the Platform</p>
-          <h3 className="text-2xl font-black text-white font-serif">Digital Oversight Team</h3>
-          <p className="text-sm text-slate-500 max-w-md mx-auto">
-            The digital and spiritual administrators steering the online streaming network.
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-5">
-          {[
-            { name: "Dr. Evelyn Coker", role: "Executive Platform Director", spec: "Theology & Strategy", img: "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&q=80&w=200" },
-            { name: "Sola Williams", role: "Head of Streaming Operations", spec: "Broadcast Networks", img: "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&q=80&w=200" },
-            { name: "Pst. Sarah Jenkins", role: "Content & Moderation Lead", spec: "Theological Compliance", img: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=200" },
-            { name: "Mirabel Adams", role: "Community Coordination", spec: "Partnerships & Support", img: "https://images.unsplash.com/photo-1567532939604-b6b5b0db2604?auto=format&fit=crop&q=80&w=200" }
-          ].map((member, i) => (
-            <div key={i} className="glass-card rounded-2xl p-5 text-center space-y-3 group">
-              <div className="h-20 w-20 mx-auto rounded-2xl overflow-hidden ring-2 ring-offset-2 ring-offset-[#0A0505] ring-orange-500/20 group-hover:ring-orange-500/40 transition-all">
-                <img
-                  src={member.img} alt={member.name}
-                  className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  referrerPolicy="no-referrer"
-                />
-              </div>
-              <div className="space-y-0.5">
-                <h4 className="text-xs font-black text-slate-200 group-hover:text-orange-300 transition-colors">{member.name}</h4>
-                <p className="text-[10px] text-orange-400 font-mono uppercase tracking-wider">{member.role}</p>
-                <p className="text-[9px] text-slate-600 font-mono">{member.spec}</p>
-              </div>
-            </div>
-          ))}
-        </div>
+      {/* Our Commitment — originality & production */}
+      <section className="glass-panel-glow rounded-3xl p-8 md:p-12 max-w-4xl mx-auto text-center space-y-4">
+        <span className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-orange-500/15 to-amber-500/15 border border-orange-500/25 px-4 py-1.5 text-[10px] font-black text-orange-400 tracking-widest uppercase">
+          <Shield className="h-3.5 w-3.5" />
+          <span>Our Commitment</span>
+        </span>
+        <h3 className="text-2xl font-black text-white font-serif">Original, Spirit-Led Content</h3>
+        <p className="text-sm text-slate-400 leading-relaxed max-w-2xl mx-auto">
+          Every video is original and produced exclusively by our team, thoughtfully rearranged with unique editing to
+          bring out the very best from each message. We remain committed to content that is Christ-centered, God-honoring,
+          and faithful to the leading of the Holy Spirit.
+        </p>
       </section>
 
     </div>

@@ -1,441 +1,312 @@
-import React, { useState, useEffect } from "react";
-import {
-  Settings, Flame, BookOpen, Heart, Trash, Check, BarChart3,
-  Calendar, Mail, Shield, RefreshCw, Megaphone, Users, TrendingUp,
-  Plus, X, ChevronRight, Video, AlertTriangle, Sparkles, Globe
-} from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Upload, Trash2, Music, CheckCircle2, AlertCircle, Lock } from "lucide-react";
+import { useAuth } from "../context/AuthContext";
+import { Page, PageHeading, EmptyState } from "./ui";
+
+interface UploadedSermon {
+  id: string;
+  title: string;
+  minister: string;
+  topic: string;
+  duration: string;
+  date: string;
+  audioUrl: string;
+}
+
+const FALLBACK_TOPICS = ["Faith", "Prayer", "Marriage", "Family", "Purpose", "Healing", "Leadership", "Identity", "Growth"];
+
+function formatDuration(seconds: number): string {
+  if (!isFinite(seconds) || seconds <= 0) return "";
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
 
 export default function AdminDashboard() {
-  const [activeManagerRole, setActiveManagerRole] = useState<"Super Admin" | "Content Manager" | "Moderator">("Super Admin");
-  const [data, setData] = useState<any | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [activePane, setActivePane] = useState<"analytics" | "prayers" | "testimonies" | "subscribers" | "registrations">("analytics");
+  const { user, openAuth } = useAuth();
 
-  // Sermon upload form
-  const [showAddSermonForm, setShowAddSermonForm] = useState(false);
-  const [newSermonTitle, setNewSermonTitle] = useState("");
-  const [newSermonMinister, setNewSermonMinister] = useState("");
-  const [newSermonCategory, setNewSermonCategory] = useState("Revival");
-  const [newSermonYT, setNewSermonYT] = useState("");
-  const [newSermonDesc, setNewSermonDesc] = useState("");
-  const [sermonAdded, setSermonAdded] = useState(false);
+  const [ministers, setMinisters] = useState<string[]>([]);
+  const [topics, setTopics] = useState<string[]>(FALLBACK_TOPICS);
+  const [sermons, setSermons] = useState<UploadedSermon[]>([]);
+
+  const [title, setTitle] = useState("");
+  const [minister, setMinister] = useState("");
+  const [topic, setTopic] = useState("Faith");
+  const [description, setDescription] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [duration, setDuration] = useState("");
+
+  const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isAdmin = Boolean(user?.isAdmin);
 
   useEffect(() => {
-    fetchDashboardDetails();
+    fetch("/api/meta")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d) return;
+        setMinisters(d.ministers || []);
+        if (Array.isArray(d.topics) && d.topics.length) setTopics(d.topics);
+      })
+      .catch(() => {});
   }, []);
 
-  const fetchDashboardDetails = async () => {
-    setLoading(true);
-    try {
-      const res = await fetch("/api/admin/dashboard");
-      if (res.ok) setData(await res.json());
-    } catch (e) { console.error(e); }
-    finally { setLoading(false); }
+  const loadSermons = () => {
+    fetch("/api/admin/audio-sermons", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setSermons(d))
+      .catch(() => {});
   };
 
-  const handleResolvePrayer = async (id: string) => {
-    try {
-      const res = await fetch(`/api/admin/prayers/${id}/resolve`, { method: "POST" });
-      if (res.ok) fetchDashboardDetails();
-    } catch (e) { console.error(e); }
+  useEffect(() => {
+    if (isAdmin) loadSermons();
+  }, [isAdmin]);
+
+  const onPickFile = (f: File | null) => {
+    setFile(f);
+    setDuration("");
+    setError(null);
+    if (!f) return;
+    // Read the audio duration in the browser so we can store it automatically.
+    const url = URL.createObjectURL(f);
+    const audio = new Audio();
+    audio.preload = "metadata";
+    audio.onloadedmetadata = () => {
+      setDuration(formatDuration(audio.duration));
+      URL.revokeObjectURL(url);
+    };
+    audio.onerror = () => URL.revokeObjectURL(url);
+    audio.src = url;
   };
 
-  const handleDeleteTestimony = async (id: string) => {
-    try {
-      const res = await fetch(`/api/admin/testimonies/${id}`, { method: "DELETE" });
-      if (res.ok) fetchDashboardDetails();
-    } catch (e) { console.error(e); }
+  const resetForm = () => {
+    setTitle("");
+    setMinister("");
+    setTopic("Faith");
+    setDescription("");
+    setFile(null);
+    setDuration("");
+    setProgress(0);
+    if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
-  const handleCreateSimulatedSermon = (e: React.FormEvent) => {
+  const handleUpload = (e: React.FormEvent) => {
     e.preventDefault();
-    setSermonAdded(true);
-    setTimeout(() => {
-      setShowAddSermonForm(false);
-      setSermonAdded(false);
-      setNewSermonTitle(""); setNewSermonMinister(""); setNewSermonDesc(""); setNewSermonYT("");
-    }, 2500);
+    setError(null);
+    setSuccess(null);
+    if (!title.trim()) return setError("Please enter a sermon title.");
+    if (!minister.trim()) return setError("Please enter the minister's name.");
+    if (!file) return setError("Please choose an audio file to upload.");
+
+    setUploading(true);
+    setProgress(0);
+
+    const params = new URLSearchParams({
+      title: title.trim(),
+      minister: minister.trim(),
+      topic: topic.trim(),
+      description: description.trim(),
+      duration: duration.trim(),
+    });
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/admin/audio-sermons?${params.toString()}`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("Content-Type", file.type || "audio/mpeg");
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) setProgress(ev.loaded / ev.total);
+    };
+    xhr.onload = () => {
+      setUploading(false);
+      let data: any = {};
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        /* ignore */
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && data.success) {
+        setSuccess(`"${data.sermon.title}" was published and is now live on the site.`);
+        resetForm();
+        loadSermons();
+      } else {
+        setError(data.error || "Upload failed. Please try again.");
+      }
+    };
+    xhr.onerror = () => {
+      setUploading(false);
+      setError("Could not reach the server. Please try again.");
+    };
+    xhr.send(file);
   };
 
-  if (loading || !data) {
+  const handleDelete = (id: string, name: string) => {
+    if (!window.confirm(`Delete "${name}"? This removes the sermon and its audio file permanently.`)) return;
+    fetch(`/api/admin/audio-sermons/${id}`, { method: "DELETE", credentials: "same-origin" })
+      .then((r) => r.ok && loadSermons())
+      .catch(() => {});
+  };
+
+  // ---- Access gate ---------------------------------------------------------
+  if (!user) {
     return (
-      <div className="flex flex-col h-96 items-center justify-center space-y-4">
-        <RefreshCw className="h-10 w-10 text-orange-500 animate-spin" />
-        <p className="text-sm text-slate-500 animate-pulse">Loading admin console...</p>
-      </div>
+      <Page>
+        <div className="card mx-auto max-w-md rounded-2xl p-10 text-center">
+          <Lock className="mx-auto h-8 w-8 text-orange-500" />
+          <h2 className="mt-4 font-serif text-xl font-bold text-neutral-900 dark:text-white">Admin sign-in required</h2>
+          <p className="mt-2 text-sm text-neutral-500">Please sign in with an administrator account to manage sermons.</p>
+          <button onClick={openAuth} className="btn-primary mt-6 rounded-xl px-6 py-3 text-sm font-bold">Sign in</button>
+        </div>
+      </Page>
     );
   }
 
-  const stats = data.stats;
-  const lists = data.lists;
+  if (!isAdmin) {
+    return (
+      <Page>
+        <div className="card mx-auto max-w-md rounded-2xl p-10 text-center">
+          <AlertCircle className="mx-auto h-8 w-8 text-orange-500" />
+          <h2 className="mt-4 font-serif text-xl font-bold text-neutral-900 dark:text-white">No admin access</h2>
+          <p className="mt-2 text-sm text-neutral-500">
+            Your account ({user.email}) is not an administrator. Ask the site owner to grant access, or sign in with an admin account.
+          </p>
+        </div>
+      </Page>
+    );
+  }
 
-  const panes = [
-    { id: "analytics", label: "Financial Seeds", icon: BarChart3, count: lists.donations.length },
-    { id: "prayers", label: "Intercession Wall", icon: Flame, count: stats.prayerRequests },
-    { id: "testimonies", label: "Testimonies Pool", icon: Megaphone, count: lists.testimonies.length },
-    { id: "subscribers", label: "Subscriber Registry", icon: Mail, count: stats.newsletterCount },
-    { id: "registrations", label: "Event Log Bookings", icon: Calendar, count: stats.registrations },
-  ] as const;
-
+  // ---- Dashboard -----------------------------------------------------------
   return (
-    <div className="min-h-screen py-8 sm:py-12 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 font-sans" id="admin-dashboard-node">
+    <Page>
+      <PageHeading
+        eyebrow="Admin"
+        title="Sermon uploads"
+        subtitle="Upload sermon audio to publish it on the site. Files go live immediately and appear in Audio Sermons."
+      />
 
-      {/* Ambient orbs */}
-      <div className="orb-amber w-96 h-96 top-0 -right-32 opacity-20" />
-      <div className="orb-rose w-72 h-72 bottom-20 -left-20 opacity-15" />
+      <div className="mt-10 grid grid-cols-1 gap-8 lg:grid-cols-5">
+        {/* Upload form */}
+        <form onSubmit={handleUpload} className="card space-y-5 rounded-2xl p-6 lg:col-span-3">
+          <h3 className="font-serif text-lg font-bold text-neutral-900 dark:text-white">Add a sermon</h3>
 
-      {/* Header + Role Switcher */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-10">
-        <div className="space-y-2">
-          <div className="flex items-center space-x-2">
-            <div className="h-8 w-8 flex items-center justify-center rounded-xl bg-amber-500/10 border border-amber-500/25">
-              <Shield className="h-4 w-4 text-amber-400" />
-            </div>
-            <span className="text-[10px] font-black font-mono text-amber-400 tracking-widest uppercase">Admin Operations Console</span>
+          <Field label="Title">
+            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. The Fire of Devotion" className="field px-3.5 py-2.5 text-sm" />
+          </Field>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="Minister">
+              <input
+                value={minister}
+                onChange={(e) => setMinister(e.target.value)}
+                placeholder="Choose or type a name"
+                list="minister-options"
+                className="field px-3.5 py-2.5 text-sm"
+              />
+              <datalist id="minister-options">
+                {ministers.map((m) => <option key={m} value={m} />)}
+              </datalist>
+            </Field>
+
+            <Field label="Topic">
+              <select value={topic} onChange={(e) => setTopic(e.target.value)} className="field px-3.5 py-2.5 text-sm">
+                {topics.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </Field>
           </div>
-          <h2 className="text-3xl font-black text-white font-serif">Women Aflame <span className="gradient-text-flame">Command Center</span></h2>
-          <p className="text-xs text-slate-500">Coordinate newsletter signups, intercession altars, financial seeds, and event bookings.</p>
-        </div>
 
-        {/* Role Switcher */}
-        <div className="flex items-center space-x-1 p-1.5 glass-panel rounded-2xl">
-          {(["Super Admin", "Content Manager", "Moderator"] as const).map((role) => (
-            <button
-              key={role}
-              onClick={() => setActiveManagerRole(role)}
-              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                activeManagerRole === role
-                  ? "bg-gradient-to-r from-orange-600 to-rose-600 text-white shadow-md"
-                  : "text-slate-400 hover:text-white hover:bg-white/5"
-              }`}
-            >
-              {role}
-            </button>
-          ))}
-        </div>
-      </div>
+          <Field label="Description (optional)">
+            <textarea
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              rows={3}
+              placeholder="A short summary of the message…"
+              className="field px-3.5 py-2.5 text-sm"
+            />
+          </Field>
 
-      {/* KPI Stat Tiles */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8" id="analytics-grid-piles">
-        {[
-          { label: "Active Sermons", val: stats.totalVideos, desc: "Archived teachings", color: "text-orange-400", icon: Video, trend: "+3" },
-          { label: "Prayer Petitions", val: stats.prayerRequests, desc: `${stats.unresolvedPrayers} await intercession`, color: "text-amber-400", icon: Flame, trend: `+${stats.unresolvedPrayers}` },
-          { label: "Subscribers", val: stats.newsletterCount, desc: "Weekly devotionals", color: "text-cyan-400", icon: Mail, trend: "+12" },
-          { label: "Reservations", val: stats.registrations, desc: "Conference bookings", color: "text-emerald-400", icon: Calendar, trend: "+5" }
-        ].map((tile, i) => {
-          const Icon = tile.icon;
-          return (
-            <div key={i} className="glass-card rounded-2xl p-5 space-y-3 group">
-              <div className="flex items-center justify-between">
-                <div className="h-9 w-9 flex items-center justify-center rounded-xl bg-white/5 border border-white/8">
-                  <Icon className={`h-4.5 w-4.5 ${tile.color}`} />
-                </div>
-                <span className="text-[10px] font-black font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
-                  {tile.trend}
-                </span>
+          <Field label="Audio file">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg"
+              onChange={(e) => onPickFile(e.target.files?.[0] || null)}
+              className="block w-full text-sm text-neutral-500 file:mr-3 file:rounded-lg file:border-0 file:bg-orange-500 file:px-4 file:py-2 file:text-sm file:font-bold file:text-white hover:file:bg-orange-600"
+            />
+            {file && (
+              <p className="mt-1.5 text-xs text-neutral-400">
+                {file.name} · {(file.size / 1024 / 1024).toFixed(1)} MB{duration ? ` · ${duration}` : ""}
+              </p>
+            )}
+          </Field>
+
+          {uploading && (
+            <div className="space-y-1.5">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-800">
+                <div className="h-full rounded-full bg-orange-500 transition-all" style={{ width: `${Math.round(progress * 100)}%` }} />
               </div>
-              <div>
-                <div className={`text-2xl font-black ${tile.color}`}>{tile.val}</div>
-                <div className="text-[10px] font-mono uppercase tracking-wider text-slate-600 mt-0.5">{tile.label}</div>
-                <div className="text-[10px] text-slate-600 mt-0.5">{tile.desc}</div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Add Sermon CTA (visible to Super Admin & Content Manager) */}
-      {(activeManagerRole === "Super Admin" || activeManagerRole === "Content Manager") && (
-        <div className="mb-6">
-          {!showAddSermonForm ? (
-            <button
-              onClick={() => setShowAddSermonForm(true)}
-              className="glow-btn flex items-center space-x-2 rounded-2xl bg-gradient-to-r from-orange-600 to-rose-600 px-5 py-3 text-xs font-black text-white shadow-lg transition-all cursor-pointer"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Add New Sermon to Archive</span>
-            </button>
-          ) : (
-            <div className="glass-panel-glow rounded-3xl p-6 space-y-5 max-w-xl">
-              <div className="flex items-center justify-between">
-                <h4 className="text-sm font-black text-white">New Sermon Upload</h4>
-                <button onClick={() => setShowAddSermonForm(false)} className="h-7 w-7 flex items-center justify-center rounded-full bg-black/30 border border-white/10 text-slate-400 hover:text-white transition-all">
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              {sermonAdded ? (
-                <div className="flex items-center space-x-3 text-emerald-400 py-3">
-                  <Check className="h-5 w-5" />
-                  <span className="text-sm font-bold">Sermon successfully seeded to archive!</span>
-                </div>
-              ) : (
-                <form onSubmit={handleCreateSimulatedSermon} className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <input type="text" required placeholder="Sermon Title" value={newSermonTitle} onChange={e => setNewSermonTitle(e.target.value)}
-                      className="w-full rounded-xl border border-white/10 bg-black/30 py-2.5 px-3.5 text-xs text-white placeholder-white/25 input-glow transition-all" />
-                    <input type="text" required placeholder="Minister Name" value={newSermonMinister} onChange={e => setNewSermonMinister(e.target.value)}
-                      className="w-full rounded-xl border border-white/10 bg-black/30 py-2.5 px-3.5 text-xs text-white placeholder-white/25 input-glow transition-all" />
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <select value={newSermonCategory} onChange={e => setNewSermonCategory(e.target.value)}
-                      className="w-full rounded-xl border border-white/10 bg-black/30 py-2.5 px-3.5 text-xs text-white input-glow transition-all">
-                      {["Revival", "Prayer", "Marriage & Family", "Leadership", "Purpose & Destiny", "Women in Ministry"].map(c => (
-                        <option key={c} value={c}>{c}</option>
-                      ))}
-                    </select>
-                    <input type="text" required placeholder="YouTube Video ID" value={newSermonYT} onChange={e => setNewSermonYT(e.target.value)}
-                      className="w-full rounded-xl border border-white/10 bg-black/30 py-2.5 px-3.5 text-xs text-white placeholder-white/25 input-glow transition-all" />
-                  </div>
-                  <textarea rows={2} placeholder="Short description..." value={newSermonDesc} onChange={e => setNewSermonDesc(e.target.value)}
-                    className="w-full rounded-xl border border-white/10 bg-black/30 py-2.5 px-3.5 text-xs text-white placeholder-white/25 input-glow resize-none transition-all" />
-                  <button type="submit"
-                    className="glow-btn w-full flex items-center justify-center space-x-2 rounded-2xl bg-gradient-to-r from-orange-600 to-rose-600 py-3 text-xs font-black text-white shadow-lg cursor-pointer transition-all">
-                    <Sparkles className="h-4 w-4" />
-                    <span>Seed to Archive</span>
-                  </button>
-                </form>
-              )}
+              <p className="text-xs text-neutral-400">Uploading… {Math.round(progress * 100)}%</p>
             </div>
           )}
-        </div>
-      )}
 
-      {/* Main workspace: Sidebar + pane */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-7 items-start">
+          {error && (
+            <p className="flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-red-600 dark:bg-red-950/40 dark:text-red-400">
+              <AlertCircle className="h-4 w-4 shrink-0" /> {error}
+            </p>
+          )}
+          {success && (
+            <p className="flex items-center gap-2 rounded-lg bg-green-50 px-3 py-2 text-xs font-medium text-green-700 dark:bg-green-950/40 dark:text-green-400">
+              <CheckCircle2 className="h-4 w-4 shrink-0" /> {success}
+            </p>
+          )}
 
-        {/* Left Nav */}
-        <div className="md:col-span-3 space-y-2">
-          <p className="text-[10px] font-mono uppercase tracking-widest text-slate-600 px-1">Navigation Rail</p>
-          {panes.map((pane) => {
-            const Icon = pane.icon;
-            const active = activePane === pane.id;
-            return (
-              <button
-                key={pane.id}
-                onClick={() => setActivePane(pane.id)}
-                className={`w-full flex items-center space-x-3 p-3.5 rounded-2xl text-xs font-bold text-left border transition-all cursor-pointer group ${
-                  active
-                    ? "glass-panel-warm border-orange-500/30 text-orange-300"
-                    : "glass-card border-white/5 text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                <div className={`h-8 w-8 flex items-center justify-center rounded-lg shrink-0 ${active ? "bg-orange-500/15 border border-orange-500/25" : "bg-white/4 border border-white/8"}`}>
-                  <Icon className={`h-4 w-4 ${active ? "text-orange-400" : "text-slate-500 group-hover:text-slate-300"}`} />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <span className="block truncate">{pane.label}</span>
-                </div>
-                <span className={`shrink-0 text-[10px] font-black font-mono px-2 py-0.5 rounded-full ${active ? "bg-orange-500/20 text-orange-400" : "bg-white/5 text-slate-600"}`}>
-                  {pane.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+          <button type="submit" disabled={uploading} className="btn-primary flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-60">
+            <Upload className="h-4 w-4" /> {uploading ? "Publishing…" : "Upload & Publish"}
+          </button>
+        </form>
 
-        {/* Right Workspace Pane */}
-        <div className="md:col-span-9 glass-panel-glow rounded-3xl overflow-hidden">
-          {/* Pane Header */}
-          <div className="px-6 py-4 border-b border-white/5 flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-black text-white uppercase tracking-wider">
-                {panes.find(p => p.id === activePane)?.label}
-              </h3>
-              <p className="text-[10px] text-slate-600 font-mono mt-0.5">
-                {panes.find(p => p.id === activePane)?.count} records
-              </p>
-            </div>
-            <div className="flex items-center space-x-2">
-              <span className={`text-[10px] font-black font-mono tracking-widest px-2.5 py-1 rounded-full border ${
-                activeManagerRole === "Super Admin"
-                  ? "bg-amber-500/10 border-amber-500/20 text-amber-400"
-                  : activeManagerRole === "Content Manager"
-                  ? "bg-blue-500/10 border-blue-500/20 text-blue-400"
-                  : "bg-slate-500/10 border-slate-500/20 text-slate-400"
-              }`}>
-                {activeManagerRole}
-              </span>
-            </div>
-          </div>
-
-          <div className="p-6">
-
-            {/* A. FINANCIAL SEEDS */}
-            {activePane === "analytics" && (
-              <div className="space-y-5" id="pane-financial-analytics">
-                {/* Summary totals */}
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="glass-card rounded-2xl p-4 space-y-1">
-                    <span className="text-[10px] text-slate-600 uppercase font-mono tracking-wider">Total Seeds (NGN)</span>
-                    <div className="text-xl font-black text-orange-500">₦{stats.financials.totalNGN.toLocaleString()}</div>
-                    <div className="flex items-center space-x-1 text-[10px] text-emerald-400">
-                      <TrendingUp className="h-3 w-3" />
-                      <span>+14% this month</span>
-                    </div>
+        {/* Uploaded list */}
+        <div className="lg:col-span-2">
+          <h3 className="mb-4 font-serif text-lg font-bold text-neutral-900 dark:text-white">
+            Published uploads {sermons.length > 0 && <span className="text-sm font-normal text-neutral-400">({sermons.length})</span>}
+          </h3>
+          {sermons.length === 0 ? (
+            <EmptyState message="No uploaded sermons yet. Add your first one using the form." />
+          ) : (
+            <ul className="space-y-3">
+              {sermons.map((s) => (
+                <li key={s.id} className="card flex items-center gap-3 rounded-xl p-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-orange-50 text-orange-600 dark:bg-orange-500/10 dark:text-orange-400">
+                    <Music className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold text-neutral-900 dark:text-white">{s.title}</p>
+                    <p className="truncate text-xs text-neutral-400">{s.minister} · {s.topic}{s.duration ? ` · ${s.duration}` : ""}</p>
                   </div>
-                  <div className="glass-card rounded-2xl p-4 space-y-1">
-                    <span className="text-[10px] text-slate-600 uppercase font-mono tracking-wider">Total Seeds (USD)</span>
-                    <div className="text-xl font-black text-emerald-400">${stats.financials.totalUSD.toLocaleString()}</div>
-                    <div className="flex items-center space-x-1 text-[10px] text-emerald-400">
-                      <Globe className="h-3 w-3" />
-                      <span>International partners</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Donations table */}
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left font-mono text-xs">
-                    <thead>
-                      <tr className="border-b border-white/5 text-slate-600 uppercase text-[10px] tracking-widest">
-                        <th className="py-3 pr-4">Partner</th>
-                        <th className="py-3 pr-4">Cause</th>
-                        <th className="py-3 pr-4">Gateway</th>
-                        <th className="py-3 text-right">Amount</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {lists.donations.map((don: any) => (
-                        <tr key={don.id} className="border-b border-white/5 hover:bg-white/3 transition-colors">
-                          <td className="py-3 pr-4">
-                            <span className="block font-bold font-sans text-slate-200">{don.name}</span>
-                            <span className="text-[10px] text-slate-600">{don.email}</span>
-                          </td>
-                          <td className="py-3 pr-4 text-slate-400 max-w-[140px] truncate">{don.cause}</td>
-                          <td className="py-3 pr-4 text-slate-500">{don.channel}</td>
-                          <td className="py-3 text-right font-black text-orange-400">
-                            {don.currency === "NGN" ? "₦" : "$"}{parseFloat(don.amount).toLocaleString()}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-            {/* B. PRAYER MODERATION */}
-            {activePane === "prayers" && (
-              <div className="space-y-4" id="pane-prayers-moderation">
-                {lists.prayerRequests.map((pr: any) => (
-                  <div key={pr.id} className="glass-card rounded-2xl p-5 flex items-start justify-between gap-4">
-                    <div className="flex-1 min-w-0 space-y-2">
-                      <div className="flex items-center space-x-2 text-[10px] font-mono uppercase font-black">
-                        <Flame className="h-3.5 w-3.5 text-orange-500 shrink-0" />
-                        <span className="text-orange-400">{pr.category}</span>
-                        <span className="text-slate-600">•</span>
-                        <span className="text-slate-500">{pr.name}</span>
-                      </div>
-                      <p className="text-xs text-slate-300 leading-relaxed">{pr.request}</p>
-                    </div>
-
-                    <div className="shrink-0">
-                      {pr.isPrayedFor ? (
-                        <span className="inline-flex items-center space-x-1 text-[10px] font-black font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-full">
-                          <Check className="h-3 w-3" />
-                          <span>Prayed For</span>
-                        </span>
-                      ) : (
-                        <button
-                          onClick={() => handleResolvePrayer(pr.id)}
-                          className="rounded-xl bg-orange-600/15 border border-orange-500/30 hover:bg-orange-600 hover:border-transparent text-orange-400 hover:text-white px-3.5 py-2 text-[10px] font-black uppercase transition-all cursor-pointer"
-                        >
-                          Mark Prayed
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* C. TESTIMONY MODERATION */}
-            {activePane === "testimonies" && (
-              <div className="space-y-4" id="pane-testimonies-moderation">
-                {lists.testimonies.map((test: any) => (
-                  <div key={test.id} className="glass-card rounded-2xl p-5 flex items-start justify-between gap-4">
-                    <div className="flex-1 min-w-0 space-y-2">
-                      <div className="flex items-center space-x-2 text-[10px] font-mono">
-                        <Sparkles className="h-3.5 w-3.5 text-orange-500 shrink-0" />
-                        <span className="font-black text-orange-400">{test.title}</span>
-                      </div>
-                      <p className="text-xs text-slate-400 leading-relaxed line-clamp-2">{test.content}</p>
-                      <span className="block text-[10px] text-slate-600 font-mono">By: {test.name}</span>
-                    </div>
-
-                    <button
-                      onClick={() => handleDeleteTestimony(test.id)}
-                      className="shrink-0 h-8 w-8 flex items-center justify-center rounded-xl bg-red-600/10 border border-red-500/20 text-red-400 hover:bg-red-600 hover:text-white hover:border-transparent transition-all cursor-pointer"
-                      title="Remove testimony"
-                    >
-                      <Trash className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* D. NEWSLETTER SUBSCRIBERS */}
-            {activePane === "subscribers" && (
-              <div className="space-y-4" id="pane-newsletter-subscribers">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left font-mono text-xs">
-                    <thead>
-                      <tr className="border-b border-white/5 text-slate-600 uppercase text-[10px] tracking-widest">
-                        <th className="py-3 pr-4">Email</th>
-                        <th className="py-3 pr-4">Preferences</th>
-                        <th className="py-3 text-right">Date</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {lists.newsletterSubscribers.map((sub: any, i: number) => (
-                        <tr key={i} className="border-b border-white/5 hover:bg-white/3 transition-colors">
-                          <td className="py-3 pr-4 font-bold font-sans text-slate-200">{sub.email}</td>
-                          <td className="py-3 pr-4 text-slate-500 max-w-[200px] truncate">
-                            {sub.preferences.join(", ")}
-                          </td>
-                          <td className="py-3 text-right text-slate-600">{new Date(sub.date).toLocaleDateString()}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-            {/* E. EVENT BOOKINGS */}
-            {activePane === "registrations" && (
-              <div className="space-y-4" id="pane-event-bookings">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left font-mono text-xs">
-                    <thead>
-                      <tr className="border-b border-white/5 text-slate-600 uppercase text-[10px] tracking-widest">
-                        <th className="py-3 pr-4">Attendee</th>
-                        <th className="py-3 pr-4">Conference</th>
-                        <th className="py-3 text-right">Phone</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {lists.eventRegistrations.map((reg: any) => (
-                        <tr key={reg.id} className="border-b border-white/5 hover:bg-white/3 transition-colors">
-                          <td className="py-3 pr-4">
-                            <span className="block font-bold font-sans text-slate-200">{reg.name}</span>
-                            <span className="text-[10px] text-slate-600">{reg.email}</span>
-                          </td>
-                          <td className="py-3 pr-4 text-orange-400 font-semibold max-w-[180px] truncate">{reg.eventTitle}</td>
-                          <td className="py-3 text-right text-slate-500 font-sans">{reg.phone || "—"}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-          </div>
+                  <button
+                    onClick={() => handleDelete(s.id, s.title)}
+                    aria-label="Delete sermon"
+                    className="rounded-lg p-2 text-neutral-400 transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </div>
+    </Page>
+  );
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="space-y-1.5">
+      <label className="text-xs font-semibold text-neutral-500">{label}</label>
+      {children}
     </div>
   );
 }

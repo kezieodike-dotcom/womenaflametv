@@ -1,633 +1,836 @@
 import express from "express";
+import type { Request, Response, NextFunction } from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
-import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
+import {
+  addHistory as storeAddHistory,
+  createToken,
+  createUser,
+  findByEmail,
+  findById,
+  isAdmin,
+  SavedItem,
+  toggleSaved as storeToggleSaved,
+  TOKEN_MAX_AGE_MS,
+  toPublic,
+  verifyPassword,
+  verifyToken,
+} from "./authStore";
+import {
+  addSermon,
+  isSupportedAudio,
+  listSermons,
+  MEDIA_AUDIO_DIR,
+  removeSermon,
+  UploadedSermon,
+} from "./sermonStore";
 
 dotenv.config();
 
 const app = express();
 const DEFAULT_PORT = Number(process.env.PORT) || 3000;
 
-// Initialize GoogleGenAI server-side safely
-// Check if GEMINI_API_KEY is available; if not, we gracefully fallback to offline pregenerated responses so the app never crashes.
-let ai: GoogleGenAI | null = null;
-if (process.env.GEMINI_API_KEY) {
-  ai = new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      }
-    }
+app.use(express.json());
+
+/* -------------------------------- Auth ---------------------------------- */
+
+const AUTH_COOKIE = "wa_token";
+const isProdCookie = process.env.NODE_ENV === "production";
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const value = part.slice(idx + 1).trim();
+    if (key) out[key] = decodeURIComponent(value);
+  }
+  return out;
+}
+
+function setAuthCookie(res: Response, token: string) {
+  res.cookie(AUTH_COOKIE, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: isProdCookie,
+    maxAge: TOKEN_MAX_AGE_MS,
+    path: "/",
   });
 }
 
-// Express middlewares
-app.use(express.json());
+/** Reads the current user id from the signed auth cookie, or null. */
+function currentUserId(req: Request): string | null {
+  const token = parseCookies(req.headers.cookie)[AUTH_COOKIE];
+  return verifyToken(token);
+}
 
-// In-memory structured storage (resets on server restart, but maintains clean CRUD during session)
-const db = {
-  prayerRequests: [
-    {
-      id: "pr-1",
-      name: "Abiola Adenuga",
-      category: "Revival",
-      request: "Praying for an intense spiritual fire and hunger in my local circle and family. We want to see revival in our neighborhood.",
-      isAnonymous: false,
-      date: "2026-06-18T10:15:00Z",
-      amens: 42,
-      isPrayedFor: true
-    },
-    {
-      id: "pr-2",
-      name: "Anonymous",
-      category: "Marriage & Family",
-      request: "I ask for grace and restoration in my marriage. Let there be peace, divine understanding, and let Christ's love overwhelm my household.",
-      isAnonymous: true,
-      date: "2026-06-19T14:30:00Z",
-      amens: 128,
-      isPrayedFor: true
-    },
-    {
-      id: "pr-3",
-      name: "Deborah Taylor",
-      category: "Leadership",
-      request: "Apostle Stephanie's recent sermon on purpose and leadership inspired me. Requesting strategic direction as I lead our regional youth ministry.",
-      isAnonymous: false,
-      date: "2026-06-20T08:00:00Z",
-      amens: 19,
-      isPrayedFor: false
-    }
-  ],
-  testimonies: [
-    {
-      id: "t-1",
-      name: "Chioma Ndukwe",
-      title: "Healing from Fibroids",
-      content: "During the 'Aflame 2025 Conference' led by Pastor DDK, a specific word of knowledge was released concerning terminal growths and fibroids. I laid hands on my body and believed. Two weeks later, my ultrasound results came back completely clear! God is indeed faithful!",
-      date: "2026-06-15T09:00:00Z",
-      likes: 84
-    },
-    {
-      id: "t-2",
-      name: "Michelle Gomez",
-      title: "Restored Purpose and Vision",
-      content: "I felt stagnant for three years, not knowing what field or mission to pursue. While praying through Rev. Dinna Osayi's series on Revival, my spiritual sight was unlocked and the Lord gave me a strategic blueprint for a community counseling center. We launch next month!",
-      date: "2026-06-17T11:45:00Z",
-      likes: 56
-    }
-  ],
-  newsletterSubscribers: [
-    { email: "kezieodike@gmail.com", preferences: ["Devotionals", "Events", "Alerts"], date: "2026-06-20T12:00:00Z" },
-    { email: "grace.faith@domain.com", preferences: ["Devotionals"], date: "2026-06-19T09:30:00Z" }
-  ],
-  eventRegistrations: [
-    {
-      id: "reg-1",
-      eventId: "evt-1",
-      eventTitle: "Women Aflame Annual Conference 2026 - Igniting Fire",
-      name: "Kezie Odike",
-      email: "kezieodike@gmail.com",
-      phone: "+234 812 345 6789",
-      notes: "Expecting great spiritual warfare and restoration.",
-      date: "2026-06-20T15:00:00Z"
-    }
-  ],
-  donations: [
-    {
-      id: "don-1",
-      name: "Sarah Jenkins",
-      email: "sarahj@example.com",
-      amount: 150000,
-      currency: "NGN",
-      channel: "Paystack",
-      cause: "Global Streaming Expansion",
-      status: "Success",
-      date: "2026-06-19T16:40:00Z"
-    },
-    {
-      id: "don-2",
-      name: "Kezie Odike",
-      email: "kezieodike@gmail.com",
-      amount: 100,
-      currency: "USD",
-      channel: "Stripe",
-      cause: "Ministry Mission Outreach",
-      status: "Success",
-      date: "2026-06-20T14:10:00Z"
-    }
-  ]
-};
+function requireUser(req: Request, res: Response, next: NextFunction) {
+  const userId = currentUserId(req);
+  if (!userId || !findById(userId)) {
+    return res.status(401).json({ error: "Not signed in." });
+  }
+  (req as Request & { userId: string }).userId = userId;
+  next();
+}
 
-// Static data seed for videos and blogs to keep payload fast and solid
-const VIDEOS = [
+function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  const userId = currentUserId(req);
+  const user = userId ? findById(userId) : undefined;
+  if (!user) return res.status(401).json({ error: "Not signed in." });
+  if (!isAdmin(user)) return res.status(403).json({ error: "Admin access required." });
+  (req as Request & { userId: string }).userId = userId as string;
+  next();
+}
+
+// Serve admin-uploaded sermon audio (persisted under data/media/audio).
+app.use("/media/audio", express.static(MEDIA_AUDIO_DIR));
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Women Aflame TV — content API.
+ * All content below is seeded demo data so every page is fully browsable and
+ * searchable. Swap in real sermons / files / links later. Audio uses public
+ * SoundHelix sample tracks so playback works end to end.
+ */
+
+const YOUTUBE_CHANNEL = "https://www.youtube.com/@womenaflametv";
+
+const audio = (n: number) => `https://www.soundhelix.com/examples/mp3/SoundHelix-Song-${n}.mp3`;
+
+const MINISTERS = [
   {
-    id: "vid-1",
-    title: "The Fire of Devotion - Deep Intimacy With Christ",
-    minister: "Pastor DDK (Debola Deji-Kurunmi)",
-    category: "Revival",
-    youtubeId: "vH_m39hG9tU", // A representative sermon
-    thumbnailUrl: "https://images.unsplash.com/photo-1528357136257-0c25517acfea?auto=format&fit=crop&q=80&w=900",
-    description: "In this powerful session, Pastor DDK breaks down the dynamics of maintaining a burning altar of devotion. Discover how to prioritize intimacy with Christ amidst digital distractions and the pressures of modern life.",
-    duration: "45:12",
-    views: "12,430",
-    date: "2026-05-10"
+    id: "isi",
+    name: "Apostle Isi Igenegba",
+    title: "Apostolic Teacher & Leadership Coach",
+    image: "/people/isi-igenegba.jpg",
+    bio: "Lead of the People of Influence Network and founder of the Mantle of Deborah movement, raising and equipping women across Africa, Europe and America. A speaker, teacher and certified leadership coach passionate about purpose, influence and kingdom impact.",
+    topics: ["Leadership", "Purpose", "Identity"],
   },
   {
-    id: "vid-2",
-    title: "Building Strong Pillars: Integrity & Legacy in Marriage",
+    id: "anwinli",
+    name: "Pastor Anwinli Ojeikere",
+    title: "Minister & Creative · The Winlos",
+    image: "/people/anwinli-ojeikere.jpg",
+    bio: "A passionate minister of God's Word and creative, co-leading Winlos Ministry alongside her husband. She teaches on identity, freedom from fear and living boldly in God's purpose, reaching a growing audience through inspired, relatable ministry.",
+    topics: ["Identity", "Faith", "Purpose"],
+  },
+  {
+    id: "ddk",
+    name: "Pastor DDK",
+    title: "Debola Deji-Kurunmi · Teacher & Mentor",
+    image: "/people/ddk.jpg",
+    bio: "An ordained teacher of the Word, author and transformational coach helping women worldwide identify their calling and steward their spiritual assignments.",
+    topics: ["Purpose", "Identity", "Growth"],
+  },
+  {
+    id: "funke",
+    name: "Bishop Funke Felix Adejumo",
+    title: "Voice of Family Honour & Maternal Dignity",
+    image: "/bishop-funke-felix-adejumo.jpg",
+    bio: "A leading voice in Christian marriage counselling and women's empowerment, ministering across more than 50 nations with warmth and motherly wisdom.",
+    topics: ["Marriage", "Family", "Growth"],
+  },
+  {
+    id: "dinna",
+    name: "Rev. Dinna Osayi",
+    title: "Prayer Altar & Revival Anchor",
+    image: "/people/dinna-osayi.jpg",
+    bio: "Coordinates intensive prayer altars and revival programmes globally, with a focus on establishing strong personal devotion and prayer foundations.",
+    topics: ["Prayer", "Faith", "Healing"],
+  },
+  {
+    id: "steph",
+    name: "Apostle Stephanie Ike",
+    title: "Prophetic Teacher & Author",
+    image: "/people/stephanie-ike.webp",
+    bio: "Connects scriptural insight with modern life, equipping believers to discover their kingdom identity, conquer fear and heal from old wounds.",
+    topics: ["Identity", "Leadership", "Healing"],
+  },
+  {
+    id: "mary",
+    name: "Pastor Mary Ochenjele",
+    title: "Intercessor & Healing-Grace Minister",
+    image: "/people/mary-ochenjele.jpg",
+    bio: "A passionate minister specialising in counselling, inner healing and spiritual replenishment retreats for mothers, wives and women leaders.",
+    topics: ["Healing", "Prayer", "Family"],
+  },
+];
+
+const MUSIC_MINISTERS = [
+  {
+    id: "mm-1",
+    name: "Sinach",
+    genre: "Gospel / Worship",
+    image: "/people/sinach.jpg",
+    knownFor: "Way Maker · The Name of Jesus",
+    youtube: "https://www.youtube.com/results?search_query=Sinach",
+  },
+  {
+    id: "mm-2",
+    name: "Mercy Chinwo",
+    genre: "Gospel / Praise",
+    image: "/people/mercy-chinwo.jpg",
+    knownFor: "Excess Love · Obinasom",
+    youtube: "https://www.youtube.com/results?search_query=Mercy+Chinwo",
+  },
+  {
+    id: "mm-3",
+    name: "Ada Ehi",
+    genre: "Gospel / Afro-worship",
+    image: "/people/ada-ehi.jpg",
+    knownFor: "Congratulations · I Testify",
+    youtube: "https://www.youtube.com/results?search_query=Ada+Ehi",
+  },
+  {
+    id: "mm-4",
+    name: "TY Bello",
+    genre: "Worship / Ambient",
+    image: "/people/ty-bello.png",
+    knownFor: "The Father · Tope (Praise)",
+    youtube: "https://www.youtube.com/results?search_query=TY+Bello",
+  },
+  {
+    id: "mm-5",
+    name: "Victoria Orenze",
+    genre: "Deep Worship",
+    image: "/people/victoria-orenze.jpg",
+    knownFor: "Draw Me Closer · Yahweh",
+    youtube: "https://www.youtube.com/results?search_query=Victoria+Orenze",
+  },
+  {
+    id: "mm-6",
+    name: "Judikay",
+    genre: "Gospel / Worship",
+    image: "/people/judikay.jpg",
+    knownFor: "Capable God · More Than Gold",
+    youtube: "https://www.youtube.com/results?search_query=Judikay",
+  },
+];
+
+const AUDIO_SERMONS = [
+  {
+    id: "as-isi-1",
+    title: "The Mantle of Deborah: Rising to Your Kingdom Assignment",
+    minister: "Apostle Isi Igenegba",
+    topic: "Purpose",
+    description: "A stirring call for women to embrace their God-given influence and step boldly into the assignment heaven has placed on their lives.",
+    duration: "45:20",
+    date: "2026-06-02",
+    audioUrl: audio(6),
+    artwork: "/people/isi-igenegba.jpg",
+    plays: "18,204",
+  },
+  {
+    id: "as-anwinli-1",
+    title: "How I Broke Out From Timidity and Fear",
+    minister: "Pastor Anwinli Ojeikere",
+    topic: "Identity",
+    description: "A candid, faith-filled testimony on overcoming timidity and fear to walk confidently in the boldness God has given you.",
+    duration: "36:15",
+    date: "2026-05-28",
+    audioUrl: audio(7),
+    artwork: "/people/anwinli-ojeikere.jpg",
+    plays: "9,872",
+  },
+  {
+    id: "as-1",
+    title: "The Fire of Devotion: Deep Intimacy with Christ",
+    minister: "Pastor DDK",
+    topic: "Faith",
+    description: "How to keep a burning, quiet altar of devotion amid the noise and distraction of modern life.",
+    duration: "42:10",
+    date: "2026-05-10",
+    audioUrl: audio(1),
+    artwork: "https://images.unsplash.com/photo-1507692049790-de58290a4334?auto=format&fit=crop&q=80&w=600",
+    plays: "12,430",
+  },
+  {
+    id: "as-2",
+    title: "Strong Pillars: Integrity & Legacy in Marriage",
     minister: "Bishop Funke Felix Adejumo",
-    category: "Marriage & Family",
-    youtubeId: "L8_1iRREK_I",
-    thumbnailUrl: "/bishop-funke-felix-adejumo.jpg",
-    description: "Bishop Funke Felix Adejumo shares lifetime wisdom on building structural pillars of love, fidelity, and prayer inside your marriage. Learn how to secure the future of your children with godly values.",
+    topic: "Marriage",
+    description: "Timeless wisdom on building love, fidelity and prayer into the foundation of your marriage.",
     duration: "38:45",
-    views: "24,890",
-    date: "2026-04-22"
+    date: "2026-04-22",
+    audioUrl: audio(2),
+    artwork: "https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&q=80&w=600",
+    plays: "24,890",
   },
   {
-    id: "vid-3",
-    title: "Sacrifice of Praise & Deep Spiritual Foundations",
+    id: "as-3",
+    title: "The Sacrifice of Praise",
     minister: "Rev. Dinna Osayi",
-    category: "Prayer",
-    youtubeId: "o9Pru_lT7J4",
-    thumbnailUrl: "https://images.unsplash.com/photo-1507692049790-de58290a4334?auto=format&fit=crop&q=80&w=900",
-    description: "Rev. Dinna Osayi leads a deep, transformative prayer session focusing on breaking ancestral delays and establishing strong foundational blocks built upon the rock of Jesus Christ.",
+    topic: "Prayer",
+    description: "A transformative session on praise as warfare and the discipline of the secret place.",
     duration: "52:10",
-    views: "8,920",
-    date: "2026-06-01"
+    date: "2026-06-01",
+    audioUrl: audio(3),
+    artwork: "https://images.unsplash.com/photo-1508672019048-805c876b67e2?auto=format&fit=crop&q=80&w=600",
+    plays: "8,920",
   },
   {
-    id: "vid-4",
-    title: "A Voice in the Wilderness: Women Called to Kingdom Assignment",
+    id: "as-4",
+    title: "Called: Women and the Kingdom Assignment",
     minister: "Apostle Stephanie Ike",
-    category: "Women in Ministry",
-    youtubeId: "WOfjF1fX4Z0",
-    thumbnailUrl: "https://images.unsplash.com/photo-1491438590914-bc09fcaaf77a?auto=format&fit=crop&q=80&w=900",
-    description: "Apostle Stephanie Ike speaks directly to women who feel the heavy weight of a kingdom assignment. Step into your role with absolute conviction, knowing that He who called you is faithful.",
+    topic: "Purpose",
+    description: "For women who feel the weight of a divine assignment — step into your role with conviction.",
     duration: "41:30",
-    views: "15,670",
-    date: "2026-03-14"
+    date: "2026-03-14",
+    audioUrl: audio(4),
+    artwork: "https://images.unsplash.com/photo-1490730141103-6cac27aaab94?auto=format&fit=crop&q=80&w=600",
+    plays: "15,670",
   },
   {
-    id: "vid-5",
-    title: "Fulfilling Divine Destiny: Transitioning Seasons of Life",
+    id: "as-5",
+    title: "Healing the Inner Woman",
     minister: "Pastor Mary Ochenjele",
-    category: "Purpose & Destiny",
-    youtubeId: "o5oJ8zS27L8",
-    thumbnailUrl: "https://images.unsplash.com/photo-1490730141103-6cac27aaab94?auto=format&fit=crop&q=80&w=900",
-    description: "Pastor Mary Ochenjele teaches on navigating complex seasonal shifts. Transition gracefully from preparation to manifestation through obedience and spiritual mentorship.",
+    topic: "Healing",
+    description: "Gentle, scriptural steps toward emotional healing and rebuilding a protected inner life.",
     duration: "35:15",
-    views: "4,120",
-    date: "2026-05-28"
+    date: "2026-05-28",
+    audioUrl: audio(5),
+    artwork: "https://images.unsplash.com/photo-1499209974431-9dddcece7f88?auto=format&fit=crop&q=80&w=600",
+    plays: "9,340",
   },
   {
-    id: "vid-6",
-    title: "The Spirit of Boldness: Leadership in Difficult Times",
+    id: "as-6",
+    title: "The Spirit of Boldness in Leadership",
     minister: "Apostle Stephanie Ike",
-    category: "Leadership",
-    youtubeId: "7K0X-N9K_U4",
-    thumbnailUrl: "https://images.unsplash.com/photo-1552664730-d307ca884978?auto=format&fit=crop&q=80&w=900",
-    description: "Apostle Stephanie Ike breaks down scripture to unleash the spirit of boldness for Christian leaders. Do not shrink back or play small when the kingdom requires your voice.",
+    topic: "Leadership",
+    description: "Do not shrink back — unleash a spirit of boldness for the seasons that require your voice.",
     duration: "29:50",
-    views: "18,440",
-    date: "2026-06-15"
-  }
+    date: "2026-06-15",
+    audioUrl: audio(6),
+    artwork: "https://images.unsplash.com/photo-1552664730-d307ca884978?auto=format&fit=crop&q=80&w=600",
+    plays: "18,440",
+  },
+  {
+    id: "as-7",
+    title: "Raising Godly Children in a Digital Age",
+    minister: "Bishop Funke Felix Adejumo",
+    topic: "Family",
+    description: "Practical, anointed guidelines for shielding and shaping your children with biblical authority.",
+    duration: "44:02",
+    date: "2026-04-05",
+    audioUrl: audio(7),
+    artwork: "https://images.unsplash.com/photo-1476703993599-0035a21b17a9?auto=format&fit=crop&q=80&w=600",
+    plays: "11,020",
+  },
+  {
+    id: "as-8",
+    title: "Who You Are in Christ",
+    minister: "Pastor DDK",
+    topic: "Identity",
+    description: "Anchoring your worth, name and future in your identity as a daughter of God.",
+    duration: "33:18",
+    date: "2026-02-18",
+    audioUrl: audio(8),
+    artwork: "https://images.unsplash.com/photo-1444858291040-58fa7f18d0d0?auto=format&fit=crop&q=80&w=600",
+    plays: "7,780",
+  },
+  {
+    id: "as-9",
+    title: "Waiting Well: Strength for the In-Between",
+    minister: "Rev. Dinna Osayi",
+    topic: "Faith",
+    description: "How quiet, active waiting builds the roots that carry your future fruit.",
+    duration: "47:36",
+    date: "2026-01-30",
+    audioUrl: audio(9),
+    artwork: "https://images.unsplash.com/photo-1518495973542-4542c06a5843?auto=format&fit=crop&q=80&w=600",
+    plays: "6,210",
+  },
+  {
+    id: "as-10",
+    title: "Growing Deep Before Growing Wide",
+    minister: "Pastor Mary Ochenjele",
+    topic: "Growth",
+    description: "Cultivate the hidden root system that sustains lasting spiritual growth.",
+    duration: "31:44",
+    date: "2026-06-20",
+    audioUrl: audio(10),
+    artwork: "https://images.unsplash.com/photo-1465146344425-f00d5f5c8f07?auto=format&fit=crop&q=80&w=600",
+    plays: "5,090",
+  },
 ];
 
-const BLOGS = [
+// Show each minister's real portrait on their audio sermons (single source of truth: MINISTERS).
+const MINISTER_IMAGES: Record<string, string> = Object.fromEntries(MINISTERS.map((m) => [m.name, m.image]));
+AUDIO_SERMONS.forEach((s) => {
+  const img = MINISTER_IMAGES[s.minister];
+  if (img) s.artwork = img;
+});
+
+const WRITTEN_SERMONS = [
   {
-    id: "blog-1",
+    id: "ws-1",
     title: "Quiet Spaces: Crafting an Undivided Devotional Altar",
-    author: "Pastor DDK",
-    category: "Devotionals",
+    minister: "Pastor DDK",
+    topic: "Faith",
     readTime: "5 min read",
-    summary: "How to quiet the noise, layout a strategic prayer pattern, and construct daily encounters that fuel your kingdom calling.",
-    content: "The primary challenge of our generation is not a lack of content, but a lack of space. God speaks in the still, small whisper—an acoustic frequency that requires quiet altars. Over the next few paragraphs, we unpack the practical steps to build regular encounters:\n\n1. Disconnect: Dedicate the first 30 minutes of your day to scripture before looking at notifications.\n2. Dedicate: Find an actual corner in your house that serves as your physical altar.\n3. Document: Write down instructions, scripture passages, and direct warnings from the Spirit.\n\nLet your heart burn hot for Him.",
-    likes: 145,
-    date: "2026-06-19"
+    date: "2026-06-19",
+    scripture: "1 Kings 19:12",
+    summary: "God speaks in the still, small whisper — an acoustic frequency that requires a quiet altar.",
+    content:
+      "The primary challenge of our generation is not a lack of content, but a lack of space. God speaks in the still, small whisper — an acoustic frequency that requires quiet altars.\n\n1. Disconnect. Dedicate the first thirty minutes of your day to Scripture before you look at any notification.\n\n2. Dedicate. Find an actual corner in your home that serves as your physical altar.\n\n3. Document. Write down the instructions, the passages and the gentle promptings you receive.\n\nLet your heart burn hot for Him, and guard the quiet where His voice is clearest.",
   },
   {
-    id: "blog-2",
-    title: "Wisdom for Mothers: Shielding Your Seeds in a Digital Age",
-    author: "Bishop Funke Felix Adejumo",
-    category: "Marriage",
+    id: "ws-2",
+    title: "Wisdom for Mothers: Shielding Your Seeds",
+    minister: "Bishop Funke Felix Adejumo",
+    topic: "Family",
     readTime: "7 min read",
-    summary: "Practical and highly anointed guidelines for raising spiritual champions in modern times by applying biblical authority.",
-    content: "Our children represent seeds planted for future harvests, and they must be actively watered with structural prayers. Mothers hold the priesthood of the household. In this blog article, we explore three main strategies to keep your household pure:\n\n1. Declarative Authority: Never speak words of frustration over your children. Speak who they are in Christ.\n2. Altar Accountability: Establish family devotion times where everyone shares what God is doing.\n3. Media Discernment: Actively monitor screen exposure and replace toxic channels with faith-based, christ-centered platforms.",
-    likes: 289,
-    date: "2026-06-14"
+    date: "2026-06-14",
+    scripture: "Proverbs 22:6",
+    summary: "Mothers hold the priesthood of the household. Here are three ways to keep it pure.",
+    content:
+      "Our children are seeds planted for a future harvest, and they must be watered with intentional prayer. Mothers hold the priesthood of the household.\n\n1. Declarative authority. Never speak words of frustration over your children; speak who they are in Christ.\n\n2. Altar accountability. Establish family devotion times where everyone shares what God is doing.\n\n3. Media discernment. Monitor screen exposure and replace toxic channels with Christ-centred content.\n\nA watered seed, kept in good soil, will not fail to bear fruit in its season.",
   },
   {
-    id: "blog-3",
+    id: "ws-3",
     title: "Understanding Kingdom Assignments & Grace Limits",
-    author: "Apostle Stephanie Ike",
-    category: "Leadership",
+    minister: "Apostle Stephanie Ike",
+    topic: "Purpose",
     readTime: "6 min read",
-    summary: "How to identify your divine seasons and step boldly into the work God has equipped you to carry out without burnout.",
-    content: "Many believers take on burdens that God never instructed them to carry. Leadership requires knowing your grace boundaries. Let us examine the three key indices to check your alignment:\n\n1. Peace as a Umpire: Does the pursuit of this project yield high internal alignment or continuous chaotic friction?\n2. Provision of Grace: Is there structural ease and resource support present for this season?\n3. Strategic Timing: Is it the right project, but applied in the wrong season?\n\nListen carefully to the prompting of the Spirit.",
-    likes: 198,
-    date: "2026-06-08"
-  }
+    date: "2026-06-08",
+    scripture: "Colossians 3:15",
+    summary: "Many carry burdens God never asked them to carry. Learn to know your grace boundaries.",
+    content:
+      "Many believers take on burdens that God never instructed them to carry. Leadership requires knowing your grace boundaries. Examine three indices:\n\n1. Peace as umpire. Does this pursuit yield internal alignment or continuous friction?\n\n2. Provision of grace. Is there structural ease and resource for this season?\n\n3. Strategic timing. Is it the right assignment, but applied in the wrong season?\n\nListen carefully to the prompting of the Spirit, and let peace guide your yes and your no.",
+  },
+  {
+    id: "ws-4",
+    title: "The Ministry of Waiting",
+    minister: "Rev. Dinna Osayi",
+    topic: "Faith",
+    readTime: "4 min read",
+    date: "2026-05-22",
+    scripture: "Isaiah 40:31",
+    summary: "Waiting is not wasted time; it is active spiritual strengthening.",
+    content:
+      "Those who wait on the Lord renew their strength. Waiting is not passivity — it is the active strengthening of the inner person.\n\nIn the waiting, character is formed, roots go deep, and the heart learns to trust the Giver more than the gift. Do not despise the in-between. It is where eagles are made ready to mount up.",
+  },
+  {
+    id: "ws-5",
+    title: "Healing Is a Journey, Not an Event",
+    minister: "Pastor Mary Ochenjele",
+    topic: "Healing",
+    readTime: "6 min read",
+    date: "2026-05-02",
+    scripture: "Psalm 147:3",
+    summary: "He heals the broken-hearted and binds up their wounds — gently, and over time.",
+    content:
+      "He heals the broken-hearted and binds up their wounds. Notice the tenderness of the language — binding is careful, unhurried work.\n\nGive yourself permission to heal in seasons. Bring the wound honestly to God, surround yourself with safe community, and refuse the lie that you should already be 'over it.' Grace is patient, and so is true healing.",
+  },
+  {
+    id: "ws-6",
+    title: "Your Name in His Mouth",
+    minister: "Pastor DDK",
+    topic: "Identity",
+    readTime: "5 min read",
+    date: "2026-04-11",
+    scripture: "Isaiah 43:1",
+    summary: "Before you had a title, you had a name — and He calls you His own.",
+    content:
+      "He has called you by name; you are His. Long before you carried any title or role, you carried a name spoken over you by God.\n\nWhen the world tries to rename you by your failures, return to what He has said. Your identity is not a performance to be maintained but an inheritance to be received.",
+  },
 ];
 
-const EVENTS = [
+const EBOOKS = [
   {
-    id: "evt-1",
-    title: "Women Aflame Annual Conference 2026",
-    subtitle: "Igniting Fire, Fulfilling Purpose",
-    date: "2026-10-15T09:00:00Z",
-    endDate: "2026-10-17T18:00:00Z",
-    location: "Global Virtual (Zoom, YouTube Live) & Host Venue, Lagos, Nigeria",
-    description: "The premier global gathering of women called to spiritual revival, kingdom leadership, and societal transformation. Join Pastor DDK, Bishop Funke Felix Adejumo, Apostle Stephanie Ike and thousands of burning daughters for three days of high praise, deep teachings, prophetic intercession, and mentorship workshops.",
-    bannerUrl: "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?auto=format&fit=crop&q=80&w=1200",
-    isFree: true,
-    capacity: "Unlimited"
+    id: "eb-1",
+    title: "The Devoted Woman",
+    author: "Pastor DDK",
+    topic: "Faith",
+    pages: 128,
+    cover: "https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&q=80&w=600",
+    description: "A practical guide to building an undivided devotional life in a distracted age.",
+    fileUrl: "#",
   },
   {
-    id: "evt-2",
-    title: "The Altar Prayer Summit (Quarterly Retreat)",
-    subtitle: "Birthing the Prophetic Mandate",
-    date: "2026-07-25T17:00:00Z",
-    endDate: "2026-07-25T21:00:00Z",
-    location: "Online Prayer Room",
-    description: "An intensive four-hour virtual prayer chamber targeting global revival, deliverance, spiritual authority, and healing. Led by Rev. Dinna Osayi and Pastor Mary Ochenjele.",
-    bannerUrl: "https://images.unsplash.com/photo-1444858291040-58fa7f18d0d0?auto=format&fit=crop&q=80&w=1200",
-    isFree: true,
-    capacity: "5,000"
+    id: "eb-2",
+    title: "Honour at Home",
+    author: "Bishop Funke Felix Adejumo",
+    topic: "Marriage",
+    pages: 164,
+    cover: "https://images.unsplash.com/photo-1512820790803-83ca734da794?auto=format&fit=crop&q=80&w=600",
+    description: "Timeless counsel on love, honour and legacy for marriages and families.",
+    fileUrl: "#",
   },
   {
-    id: "evt-3",
-    title: "She Leads: Christian Women Leadership Masterclass",
-    subtitle: "Equipping Kingdom Managers",
-    date: "2026-09-05T10:00:00Z",
-    endDate: "2026-09-05T15:00:00Z",
-    location: "Executive Suites, London, UK & Online Streaming",
-    description: "A professional and spiritual masterclass designed for executive women, ministry leaders, and entrepreneurs. Learn biblical strategy for workplace integration, financial wisdom, and building Godly teams.",
-    bannerUrl: "https://images.unsplash.com/photo-1475721027785-f74eccf877e2?auto=format&fit=crop&q=80&w=1200",
-    isFree: false,
-    price: "£50 / N50,000",
-    capacity: "500"
-  }
+    id: "eb-3",
+    title: "Kingdom Assignment",
+    author: "Apostle Stephanie Ike",
+    topic: "Purpose",
+    pages: 142,
+    cover: "https://images.unsplash.com/photo-1589998059171-988d887df646?auto=format&fit=crop&q=80&w=600",
+    description: "Discern your season, silence fear and step boldly into what God has prepared.",
+    fileUrl: "#",
+  },
+  {
+    id: "eb-4",
+    title: "The Praying Altar",
+    author: "Rev. Dinna Osayi",
+    topic: "Prayer",
+    pages: 96,
+    cover: "https://images.unsplash.com/photo-1524578271613-d550eacf6090?auto=format&fit=crop&q=80&w=600",
+    description: "A field manual for building a personal altar of consistent, fervent prayer.",
+    fileUrl: "#",
+  },
+  {
+    id: "eb-5",
+    title: "Whole & Held",
+    author: "Pastor Mary Ochenjele",
+    topic: "Healing",
+    pages: 118,
+    cover: "https://images.unsplash.com/photo-1531346878377-a5be20888e57?auto=format&fit=crop&q=80&w=600",
+    description: "A gentle companion for the journey of emotional and spiritual healing.",
+    fileUrl: "#",
+  },
+  {
+    id: "eb-6",
+    title: "Named",
+    author: "Pastor DDK",
+    topic: "Identity",
+    pages: 104,
+    cover: "https://images.unsplash.com/photo-1497633762265-9d179a990aa6?auto=format&fit=crop&q=80&w=600",
+    description: "Reclaiming your God-given identity when the world tries to rename you.",
+    fileUrl: "#",
+  },
 ];
 
-// Offline Devotional Quotes to guarantee fluid user experience if API key is not present/valid
-const OFFLINE_DAILY_INSPIRATIONS: Record<string, { verse: string, reference: string, text: string }> = {
-  "Revival": {
-    verse: "Will You not revive us again, that Your people may rejoice in You?",
-    reference: "Psalm 85:6 (NKJV)",
-    text: "Revival starts inside the secret chamber. When we quiet our agendas, lay on the altar of surrender, and cry out for Jesus' face, He pours out fresh rain that ignites entire societies. Let your individual heart burn first."
+const PODCASTS = [
+  {
+    id: "pod-1",
+    name: "Therapy & Theology",
+    host: "Lysa TerKeurst",
+    category: "Health",
+    description: "Honest conversations where faith meets emotional health and the hard questions of life.",
+    link: "https://www.google.com/search?q=Therapy+and+Theology+podcast",
+    cover: "https://images.unsplash.com/photo-1478737270239-2f02b77fc618?auto=format&fit=crop&q=80&w=600",
   },
-  "Prayer": {
-    verse: "The effective, fervent prayer of a righteous man avails much.",
-    reference: "James 5:16b (NKJV)",
-    text: "Prayer is not a request protocol to get things from God; it is the currency of exchange between heaven and earth. When we pray in alignment with God's word, we establish kingdom authority over situations, families, and nations."
+  {
+    id: "pod-2",
+    name: "The Happy Hour",
+    host: "Jamie Ivey",
+    category: "Personal growth",
+    description: "Warm, funny, faith-filled conversations with women about real life and real faith.",
+    link: "https://www.google.com/search?q=The+Happy+Hour+with+Jamie+Ivey+podcast",
+    cover: "https://images.unsplash.com/photo-1590602847861-f357a9332bbc?auto=format&fit=crop&q=80&w=600",
   },
-  "Marriage & Family": {
-    verse: "Though one may be overpowered by another, two can withstand him. And a threefold cord is not quickly broken.",
-    reference: "Ecclesiastes 4:12 (NKJV)",
-    text: "A Godly family is a strategic base for kingdom projects. When husband and wife stand in holy consensus, saturated in continuous intercession, the darkness has no ingress. Guard your unity; it is your ultimate authority."
+  {
+    id: "pod-3",
+    name: "Better Together",
+    host: "Proverbs 31 Ministries",
+    category: "Faith",
+    description: "Daily encouragement to help women know the truth and live the truth of Scripture.",
+    link: "https://www.google.com/search?q=Better+Together+Proverbs+31+podcast",
+    cover: "https://images.unsplash.com/photo-1499415479124-43c32433a620?auto=format&fit=crop&q=80&w=600",
   },
-  "Women in Ministry": {
-    verse: "The Lord gave the word; Great was the company of those who proclaimed it.",
-    reference: "Psalm 68:11 (NKJV)",
-    text: "God is actively raising up a powerful company of daughters who are fearlessly carrying the torch of revival across the nations. Stand tall in your call. He has fully qualified you by the precious blood of Christ."
+  {
+    id: "pod-4",
+    name: "Risen Motherhood",
+    host: "Emily Jensen & Laura Wifler",
+    category: "Family",
+    description: "Applying the gospel to the ordinary, beautiful, exhausting moments of motherhood.",
+    link: "https://www.google.com/search?q=Risen+Motherhood+podcast",
+    cover: "https://images.unsplash.com/photo-1476703993599-0035a21b17a9?auto=format&fit=crop&q=80&w=600",
   },
-  "Leadership": {
-    verse: "Have I not commanded you? Be strong and of good courage; do not be afraid, nor be dismayed, for the Lord your God is with you wherever you go.",
-    reference: "Joshua 1:9 (NKJV)",
-    text: "True kingdom leadership is birthed in compliance and obedience, not human prestige or power. When you go in this your might, knowing that Him who called you stands as an anchor, fear loses all leverage."
+  {
+    id: "pod-5",
+    name: "The Next Right Thing",
+    host: "Emily P. Freeman",
+    category: "Purpose",
+    description: "Gentle, grace-filled guidance for making decisions and finding clarity in the soul.",
+    link: "https://www.google.com/search?q=The+Next+Right+Thing+Emily+Freeman+podcast",
+    cover: "https://images.unsplash.com/photo-1434030216411-0b793f4b4173?auto=format&fit=crop&q=80&w=600",
   },
-  "Faith & Growth": {
-    verse: "But those who wait on the Lord shall renew their strength; they shall mount up with wings like eagles...",
-    reference: "Isaiah 40:31 (NKJV)",
-    text: "Growth is not measured by external speed, but by the root system we establish under the surface. Quiet waiting is active spiritual strengthening. Cultivate your roots, and your fruits will look glorious in due season."
-  }
-};
+  {
+    id: "pod-6",
+    name: "Marriage Made Beautiful",
+    host: "The Marriage Podcast",
+    category: "Marriage",
+    description: "Evidence-based, faith-centred conversations for building a thriving marriage.",
+    link: "https://www.google.com/search?q=Christian+marriage+podcast+for+women",
+    cover: "https://images.unsplash.com/photo-1522673607200-164d1b6ce486?auto=format&fit=crop&q=80&w=600",
+  },
+];
 
-// API ROUTES
+const QUOTES = [
+  { id: "q-1", text: "Be strong and courageous. Do not be afraid; do not be discouraged, for the Lord your God will be with you wherever you go.", author: "Scripture", reference: "Joshua 1:9", theme: "Faith" },
+  { id: "q-2", text: "She is clothed with strength and dignity, and she laughs without fear of the future.", author: "Scripture", reference: "Proverbs 31:25", theme: "Identity" },
+  { id: "q-3", text: "Those who wait on the Lord shall renew their strength; they shall mount up with wings like eagles.", author: "Scripture", reference: "Isaiah 40:31", theme: "Growth" },
+  { id: "q-4", text: "The Lord is close to the broken-hearted and saves those who are crushed in spirit.", author: "Scripture", reference: "Psalm 34:18", theme: "Healing" },
+  { id: "q-5", text: "Spiritual authority doesn't locate you in a hurry — it finds you in the secret place where you are ready to carry His instructions.", author: "Pastor DDK", theme: "Purpose" },
+  { id: "q-6", text: "A woman should be an asset, not a liability. Raise yourself in the Word and let your life write a Bible your children can read.", author: "Bishop Funke Felix Adejumo", theme: "Family" },
+  { id: "q-7", text: "Do not shrink back when the Lord requires your voice; the preparation was hard because the assignment is weighty.", author: "Apostle Stephanie Ike", theme: "Leadership" },
+  { id: "q-8", text: "Praise is active warfare. As you strike the tabernacle of devotion, God shakes loose the foundations of delay.", author: "Rev. Dinna Osayi", theme: "Prayer" },
+  { id: "q-9", text: "Growth is not measured by speed but by the root system you establish beneath the surface.", author: "Pastor Mary Ochenjele", theme: "Growth" },
+  { id: "q-10", text: "Cast all your anxiety on Him because He cares for you.", author: "Scripture", reference: "1 Peter 5:7", theme: "Faith" },
+  { id: "q-11", text: "For I know the plans I have for you, plans to prosper you and not to harm you, plans to give you hope and a future.", author: "Scripture", reference: "Jeremiah 29:11", theme: "Purpose" },
+  { id: "q-12", text: "Let your gaze be clean, hide beneath His wings, and let your speech be seasoned with salt and grace.", author: "Pastor Mary Ochenjele", theme: "Growth" },
+];
 
-// 1. GET ALL VIDEOS (support limit and categories filter)
-app.get("/api/videos", (req, res) => {
-  const { category, search } = req.query;
-  let result = [...VIDEOS];
+// Real featured videos from the Women Aflame TV YouTube channel.
+const FEATURED_VIDEOS = [
+  { id: "fv-1", title: "How I Broke Out From Timidity And Fear", minister: "Pst. Anwinli Ojeikere", youtubeId: "2jkWrDHzmQM", url: "https://youtu.be/2jkWrDHzmQM?si=yYsXQdC3sYX8WmfM" },
+  { id: "fv-2", title: "It's Prayer O'Clock — Charge Your Spirit With This Sound", minister: "Min. Abbey Ojomu", youtubeId: "WohcD8ndP30", url: "https://youtu.be/WohcD8ndP30?si=ieqYn0dUrBkVUoBv" },
+  { id: "fv-3", title: "How I Learnt to Protect My Mind From Wrong Thoughts", minister: "Pst. Darasimi Oyor", youtubeId: "wlDmaYpiyK0", url: "https://youtu.be/wlDmaYpiyK0?si=hbqIoLbL70YZFwmU" },
+  { id: "fv-4", title: "Practical Ways To Walk In Intimacy With The Holy Spirit", minister: "Pst. Stephanie Ike Okafor", youtubeId: "kObqZikNbyA", url: "https://youtu.be/kObqZikNbyA?si=pPfVs7hK2P2btHDw" },
+];
 
-  if (category && category !== "All") {
-    result = result.filter(v => v.category.toLowerCase() === (category as string).toLowerCase());
-  }
+const TOPICS = ["Faith", "Prayer", "Marriage", "Family", "Purpose", "Healing", "Leadership", "Identity", "Growth"];
 
-  if (search) {
-    const q = (search as string).toLowerCase();
-    result = result.filter(v => 
-      v.title.toLowerCase().includes(q) || 
-      v.minister.toLowerCase().includes(q) || 
-      v.description.toLowerCase().includes(q)
-    );
-  }
+// In-memory contact inbox (resets on restart).
+const contactMessages: any[] = [];
 
-  res.json(result);
-});
+/* ------------------------------ API ROUTES ------------------------------ */
 
-// 2. GET SINGLE VIDEO
-app.get("/api/videos/:id", (req, res) => {
-  const video = VIDEOS.find(v => v.id === req.params.id);
-  if (!video) return res.status(404).json({ error: "Video not found" });
-  res.json(video);
-});
+// Public shape for a sermon card — strips internal upload bookkeeping.
+type PublicSermon = (typeof AUDIO_SERMONS)[number];
+function toPublicSermon(s: UploadedSermon): PublicSermon {
+  const { file, uploadedAt, ...rest } = s;
+  return rest;
+}
+/** Uploaded sermons (newest first) followed by the seeded demo sermons. */
+function allSermons(): PublicSermon[] {
+  return [...listSermons().map(toPublicSermon), ...AUDIO_SERMONS];
+}
 
-// 3. GET EVENTS
-app.get("/api/events", (req, res) => {
-  res.json(EVENTS);
-});
-
-// 4. REGISTER FOR EVENT
-app.post("/api/events/register", (req, res) => {
-  const { eventId, name, email, phone, notes } = req.body;
-  
-  if (!eventId || !name || !email) {
-    return res.status(400).json({ error: "Please provide eventId, name, and email." });
-  }
-
-  const selectedEvent = EVENTS.find(e => e.id === eventId);
-  const newReg = {
-    id: `reg-${Date.now()}`,
-    eventId,
-    eventTitle: selectedEvent ? selectedEvent.title : "Unknown Event",
-    name,
-    email,
-    phone: phone || "",
-    notes: notes || "",
-    date: new Date().toISOString()
-  };
-
-  db.eventRegistrations.unshift(newReg);
-  res.json({ success: true, registration: newReg, message: "Successfully registered! Prepare your heart for divine encounters." });
-});
-
-// 5. GET BLOGS
-app.get("/api/blogs", (req, res) => {
-  res.json(BLOGS);
-});
-
-// 6. GET DEVOTIONAL / DAILY INSPIRATION POWERED BY GEMINI (AI)
-app.post("/api/gemini/inspiration", async (req, res) => {
-  const { category, focus } = req.body;
-  const currentCategory = category || "Revival";
-  const userFocus = focus || "general encouragement";
-
-  // Check if AI is initialized safely
-  if (ai) {
-    try {
-      const prompt = `You are a spirit-filled, anointed female Christian mentor and theologian for the modern organization 'Women Aflame TV'. 
-      Write a highly inspiring, beautiful daily devotional session focusing on the category: "${currentCategory}" with the specific theme: "${userFocus}".
-      
-      Generate a JSON response conforming strictly to this format:
-      {
-        "verse": "(a highly relevant, powerful, encouraging bible verse)",
-        "reference": "(book, chapter and verse coordinates e.g. Hebrews 11:1)",
-        "text": "(A highly anointed, encouraging, structured devotional teaching of about 100-150 words. Do not sound generic, write with spiritual authority, profound grace, hope and fire. Address the user directly as a daughter of Zion, encouraging strategic growth, persistent prayer, or building godly frameworks)"
-      }
-      Do not include markdown tags. Return only raw JSON.`;
-
-      const response = await ai.models.generateContent({
-        model: "gemini-3.5-flash",
-        contents: prompt,
-        config: {
-          responseMimeType: "application/json"
-        }
-      });
-
-      if (response && response.text) {
-        try {
-          const parsed = JSON.parse(response.text.trim());
-          return res.json(parsed);
-        } catch (jErr) {
-          console.error("Failed to parse Gemini JSON, falling back.", jErr);
-        }
-      }
-    } catch (apiErr) {
-      console.error("Gemini API call failed, using graceful offline fallback.", apiErr);
-    }
-  }
-
-  // Graceful offline fallback
-  const fallback = OFFLINE_DAILY_INSPIRATIONS[currentCategory] || OFFLINE_DAILY_INSPIRATIONS["Revival"];
-  const modifiedDb = {
-    verse: fallback.verse,
-    reference: fallback.reference,
-    text: `[Faith Altar Inspiration] ${fallback.text} Specifically touching your prayer about '${userFocus}', the Spirit prompts you to stand strong and rest in the qualifying blood of the Lamb. Your season of manifestation is arriving.`
-  };
-  res.json(modifiedDb);
-});
-
-// 7. PRAYER REQUESTS: GET ALL
-app.get("/api/prayers", (req, res) => {
-  res.json(db.prayerRequests);
-});
-
-// 8. PRAYER REQUESTS: POST NEW
-app.post("/api/prayers", (req, res) => {
-  const { name, category, request, isAnonymous } = req.body;
-
-  if (!request || !category) {
-    return res.status(400).json({ error: "Prayer request and category are required." });
-  }
-
-  const newPR = {
-    id: `pr-${Date.now()}`,
-    name: isAnonymous ? "Anonymous" : (name || "Believer"),
-    category,
-    request,
-    isAnonymous: !!isAnonymous,
-    date: new Date().toISOString(),
-    amens: 1,
-    isPrayedFor: false
-  };
-
-  db.prayerRequests.unshift(newPR);
-  res.json({ success: true, prayerRequest: newPR });
-});
-
-// 9. PRAYER REQUESTS: TOUCH AMEN
-app.post("/api/prayers/:id/amen", (req, res) => {
-  const pr = db.prayerRequests.find(p => p.id === req.params.id);
-  if (!pr) return res.status(404).json({ error: "Prayer request not found" });
-  pr.amens += 1;
-  res.json(pr);
-});
-
-// 10. TESTIMONIES: GET ALL
-app.get("/api/testimonies", (req, res) => {
-  res.json(db.testimonies);
-});
-
-// 11. TESTIMONIES: POST NEW
-app.post("/api/testimonies", (req, res) => {
-  const { name, title, content } = req.body;
-
-  if (!title || !content || !name) {
-    return res.status(400).json({ error: "Name, title, and content are required." });
-  }
-
-  const newTestimony = {
-    id: `t-${Date.now()}`,
-    name: name,
-    title,
-    content,
-    date: new Date().toISOString(),
-    likes: 1
-  };
-
-  db.testimonies.unshift(newTestimony);
-  res.json({ success: true, testimony: newTestimony });
-});
-
-// 12. TESTIMONIES: LIKE
-app.post("/api/testimonies/:id/like", (req, res) => {
-  const test = db.testimonies.find(t => t.id === req.params.id);
-  if (!test) return res.status(404).json({ error: "Testimony not found" });
-  test.likes += 1;
-  res.json(test);
-});
-
-// 13. NEWSLETTER: POST
-app.post("/api/newsletter", (req, res) => {
-  const { email, preferences } = req.body;
-  if (!email) {
-    return res.status(400).json({ error: "Valid email is required" });
-  }
-
-  // Prevent duplicates
-  const exists = db.newsletterSubscribers.find(s => s.email.toLowerCase() === email.toLowerCase());
-  if (!exists) {
-    db.newsletterSubscribers.push({
-      email,
-      preferences: preferences || ["Devotionals"],
-      date: new Date().toISOString()
-    });
-  }
-
-  res.json({ success: true, message: "Welcome to the Women Aflame TV family! Check your inbox for periodic spiritual boosts." });
-});
-
-// 14. PARTNER & DONATIONS: POST
-app.post("/api/donations", (req, res) => {
-  const { name, email, amount, currency, channel, cause } = req.body;
-
-  if (!email || !amount || !cause) {
-    return res.status(400).json({ error: "Please supply email, amount, and ministry cause." });
-  }
-
-  const newDonation = {
-    id: `don-${Date.now()}`,
-    name: name || "Generous Partner",
-    email,
-    amount: parseFloat(amount),
-    currency: currency || "NGN",
-    channel: channel || "Stripe",
-    cause,
-    status: "Success",
-    date: new Date().toISOString()
-  };
-
-  db.donations.unshift(newDonation);
-  res.json({ success: true, donation: newDonation, message: "Your sacrifice is received. May the Lord expand your borders and bless your households!" });
-});
-
-// 15. ADMIN DASHBOARD STATS & GET DATA FOR MANAGEMENT
-app.get("/api/admin/dashboard", (req, res) => {
-  // Analytical processing for donations
-  const totalUSD = db.donations
-    .filter(d => d.currency === "USD")
-    .reduce((acc, current) => acc + current.amount, 0);
-
-  const totalNGN = db.donations
-    .filter(d => d.currency === "NGN")
-    .reduce((acc, current) => acc + current.amount, 0);
-
+app.get("/api/meta", (_req, res) => {
+  const uploadedMinisters = listSermons().map((s) => s.minister);
+  const ministers = Array.from(new Set([...MINISTERS.map((m) => m.name), ...uploadedMinisters]));
   res.json({
-    stats: {
-      totalVideos: VIDEOS.length,
-      prayerRequests: db.prayerRequests.length,
-      unresolvedPrayers: db.prayerRequests.filter(p => !p.isPrayedFor).length,
-      testimonies: db.testimonies.length,
-      newsletterCount: db.newsletterSubscribers.length,
-      registrations: db.eventRegistrations.length,
-      financials: {
-        totalUSD,
-        totalNGN
-      }
-    },
-    lists: {
-      prayerRequests: db.prayerRequests,
-      testimonies: db.testimonies,
-      newsletterSubscribers: db.newsletterSubscribers,
-      eventRegistrations: db.eventRegistrations,
-      donations: db.donations
-    }
+    youtubeChannel: YOUTUBE_CHANNEL,
+    topics: TOPICS,
+    ministers,
   });
 });
 
-// Admin command: Mark prayer as prayed for
-app.post("/api/admin/prayers/:id/resolve", (req, res) => {
-  const pr = db.prayerRequests.find(p => p.id === req.params.id);
-  if (!pr) return res.status(404).json({ error: "Prayer request not found" });
-  pr.isPrayedFor = true;
-  res.json({ success: true, prayerRequest: pr });
-});
+app.get("/api/ministers", (_req, res) => res.json(MINISTERS));
+app.get("/api/music-ministers", (_req, res) => res.json(MUSIC_MINISTERS));
+app.get("/api/featured-videos", (_req, res) => res.json(FEATURED_VIDEOS));
 
-// Admin command: Delete/moderate testimony
-app.delete("/api/admin/testimonies/:id", (req, res) => {
-  const index = db.testimonies.findIndex(t => t.id === req.params.id);
-  if (index !== -1) {
-    db.testimonies.splice(index, 1);
-    return res.json({ success: true });
+app.get("/api/audio-sermons", (req, res) => {
+  const { search, minister, topic } = req.query as Record<string, string>;
+  let result = allSermons();
+  if (minister && minister !== "All") result = result.filter((s) => s.minister === minister);
+  if (topic && topic !== "All") result = result.filter((s) => s.topic === topic);
+  if (search) {
+    const q = search.toLowerCase();
+    result = result.filter(
+      (s) =>
+        s.title.toLowerCase().includes(q) ||
+        s.minister.toLowerCase().includes(q) ||
+        s.topic.toLowerCase().includes(q) ||
+        s.description.toLowerCase().includes(q)
+    );
   }
-  res.status(404).json({ error: "Testimony of that key not found" });
+  res.json(result);
 });
 
-// Mount Vite middleware for dev or serve production static assets
+app.get("/api/written-sermons", (req, res) => {
+  const { search, minister, topic } = req.query as Record<string, string>;
+  let result = [...WRITTEN_SERMONS];
+  if (minister && minister !== "All") result = result.filter((s) => s.minister === minister);
+  if (topic && topic !== "All") result = result.filter((s) => s.topic === topic);
+  if (search) {
+    const q = search.toLowerCase();
+    result = result.filter(
+      (s) => s.title.toLowerCase().includes(q) || s.minister.toLowerCase().includes(q) || s.summary.toLowerCase().includes(q)
+    );
+  }
+  res.json(result);
+});
+
+app.get("/api/ebooks", (req, res) => {
+  const { search, topic } = req.query as Record<string, string>;
+  let result = [...EBOOKS];
+  if (topic && topic !== "All") result = result.filter((b) => b.topic === topic);
+  if (search) {
+    const q = search.toLowerCase();
+    result = result.filter((b) => b.title.toLowerCase().includes(q) || b.author.toLowerCase().includes(q));
+  }
+  res.json(result);
+});
+
+app.get("/api/podcasts", (req, res) => {
+  const { category } = req.query as Record<string, string>;
+  let result = [...PODCASTS];
+  if (category && category !== "All") result = result.filter((p) => p.category === category);
+  res.json(result);
+});
+
+app.get("/api/quotes", (_req, res) => res.json(QUOTES));
+
+app.post("/api/contact", (req, res) => {
+  const { name, email, category, message } = req.body || {};
+  if (!email || !message) {
+    return res.status(400).json({ error: "Email and message are required." });
+  }
+  const entry = {
+    id: `msg-${Date.now()}`,
+    name: name || "Anonymous",
+    email,
+    category: category || "General enquiry",
+    message,
+    date: new Date().toISOString(),
+  };
+  contactMessages.unshift(entry);
+  res.json({ success: true, message: "Thank you — your message has been received. We reply within 48 hours." });
+});
+
+/* ------------------------------ Auth routes ----------------------------- */
+
+app.post("/api/auth/register", (req, res) => {
+  const { name, email, password, interests } = req.body || {};
+  if (!name || !String(name).trim()) return res.status(400).json({ error: "Please enter your name." });
+  if (!email || !EMAIL_RE.test(String(email))) return res.status(400).json({ error: "Please enter a valid email address." });
+  if (!password || String(password).length < 6) {
+    return res.status(400).json({ error: "Password must be at least 6 characters." });
+  }
+  if (findByEmail(email)) return res.status(409).json({ error: "An account with that email already exists." });
+
+  const user = createUser({
+    name: String(name),
+    email: String(email),
+    password: String(password),
+    interests: Array.isArray(interests) ? interests.map(String) : [],
+  });
+  setAuthCookie(res, createToken(user.id));
+  res.json({ user: toPublic(user), saved: user.saved, history: user.history });
+});
+
+app.post("/api/auth/login", (req, res) => {
+  const { email, password } = req.body || {};
+  if (!email || !password) return res.status(400).json({ error: "Email and password are required." });
+
+  const user = findByEmail(String(email));
+  if (!user || !verifyPassword(String(password), user.passwordHash)) {
+    return res.status(401).json({ error: "Incorrect email or password." });
+  }
+  setAuthCookie(res, createToken(user.id));
+  res.json({ user: toPublic(user), saved: user.saved, history: user.history });
+});
+
+app.post("/api/auth/logout", (_req, res) => {
+  res.clearCookie(AUTH_COOKIE, { path: "/" });
+  res.json({ success: true });
+});
+
+app.get("/api/auth/me", (req, res) => {
+  const userId = currentUserId(req);
+  const user = userId ? findById(userId) : undefined;
+  if (!user) return res.json({ user: null, saved: [], history: [] });
+  res.json({ user: toPublic(user), saved: user.saved, history: user.history });
+});
+
+app.post("/api/me/saved", requireUser, (req, res) => {
+  const { item } = req.body || {};
+  if (!item || !item.id || !item.type || !item.title) {
+    return res.status(400).json({ error: "Invalid saved item." });
+  }
+  const saved = storeToggleSaved((req as Request & { userId: string }).userId, item as SavedItem);
+  res.json({ saved });
+});
+
+app.post("/api/me/history", requireUser, (req, res) => {
+  const { item } = req.body || {};
+  if (!item || !item.id || !item.title) return res.status(400).json({ error: "Invalid history item." });
+  const history = storeAddHistory((req as Request & { userId: string }).userId, {
+    id: String(item.id),
+    title: String(item.title),
+    minister: String(item.minister || ""),
+  });
+  res.json({ history });
+});
+
+/* ----------------------------- Admin routes ----------------------------- */
+
+// List all admin-uploaded sermons (for the management view).
+app.get("/api/admin/audio-sermons", requireAdmin, (_req, res) => {
+  res.json(listSermons());
+});
+
+/**
+ * Upload a new sermon. The audio file is sent as the raw request body; sermon
+ * metadata comes in as query parameters. Accepts up to ~512MB.
+ */
+app.post(
+  "/api/admin/audio-sermons",
+  requireAdmin,
+  express.raw({ type: () => true, limit: "512mb" }),
+  (req, res) => {
+    const { title, minister, topic, description, duration, artwork } = req.query as Record<string, string>;
+    const mimeType = String(req.headers["content-type"] || "").split(";")[0].trim();
+    const data = req.body as Buffer;
+
+    if (!title || !String(title).trim()) return res.status(400).json({ error: "A sermon title is required." });
+    if (!minister || !String(minister).trim()) return res.status(400).json({ error: "Please choose a minister." });
+    if (!Buffer.isBuffer(data) || data.length === 0) return res.status(400).json({ error: "No audio file was received." });
+    if (!isSupportedAudio(mimeType)) {
+      return res.status(415).json({ error: "Unsupported audio format. Please upload MP3, M4A, AAC, WAV or OGG." });
+    }
+
+    const sermon = addSermon({
+      title: String(title),
+      minister: String(minister),
+      topic: String(topic || "Faith"),
+      description: String(description || ""),
+      duration: String(duration || ""),
+      artwork: artwork ? String(artwork) : undefined,
+      mimeType,
+      data,
+    });
+    res.json({ success: true, sermon });
+  }
+);
+
+app.delete("/api/admin/audio-sermons/:id", requireAdmin, (req, res) => {
+  const ok = removeSermon(req.params.id);
+  if (!ok) return res.status(404).json({ error: "Sermon not found." });
+  res.json({ success: true });
+});
+
+/* --------------------- Vite dev / static production --------------------- */
 const isProd = process.env.NODE_ENV === "production" || process.env.npm_lifecycle_event === "start";
+
 async function mountServer() {
   if (!isProd) {
     const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-      },
+      server: { middlewareMode: true, hmr: false },
       appType: "spa",
     });
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
-    app.get("*", (req, res) => {
+    app.get("*", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });
   }
-
   await listenWithPortFallback(DEFAULT_PORT);
 }
 
 function listenWithPortFallback(port: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    const server = app.listen(port, "0.0.0.0");
-
+    // No host arg → Node binds the unspecified address dual-stack (IPv6 :: + IPv4),
+    // so both localhost (::1 on Windows) and 127.0.0.1 resolve correctly.
+    const server = app.listen(port);
     server.once("listening", () => {
-      console.log(`[Women Aflame Server] Booted successfully on http://localhost:${port}`);
+      console.log(`[Women Aflame Server] Booted on http://localhost:${port}`);
       resolve();
     });
-
     server.once("error", (error: NodeJS.ErrnoException) => {
       if (error.code === "EADDRINUSE") {
-        console.warn(`[Women Aflame Server] Port ${port} is in use; trying ${port + 1}...`);
-        server.close(() => {
-          listenWithPortFallback(port + 1).then(resolve, reject);
-        });
+        console.warn(`[Women Aflame Server] Port ${port} in use; trying ${port + 1}...`);
+        server.close(() => listenWithPortFallback(port + 1).then(resolve, reject));
         return;
       }
-
       reject(error);
     });
   });
