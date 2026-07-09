@@ -1,0 +1,24 @@
+# Render Blueprint for Women Aflame TV.
+# In the Render dashboard: New > Blueprint, connect this repo, and it reads
+# this file. A persistent disk keeps uploaded audio/images across deploys.
+services:
+  - type: web
+    name: women-aflame-tv
+    runtime: node
+    plan: starter # Starter ($7/mo) or higher is required for the persistent disk
+    region: frankfurt # change to the region closest to your audience
+    # --include=dev forces build tools (vite, esbuild) to install even though
+    # NODE_ENV=production would otherwise skip devDependencies.
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ADMIN_EMAILS
+        sync: false # set this in the dashboard to the email you'll log in with
+      - key: AUTH_SECRET
+        generateValue: true # Render generates a strong random session secret
+    disk:
+      name: data
+      mountPath: /opt/render/project/src/data # where the app persists uploads + content
+      sizeGB: 5

@@ -18,13 +18,15 @@ import {
   verifyToken,
 } from "./authStore";
 import {
-  addSermon,
-  isSupportedAudio,
-  listSermons,
-  MEDIA_AUDIO_DIR,
-  removeSermon,
-  UploadedSermon,
-} from "./sermonStore";
+  create as contentCreate,
+  get as contentGet,
+  initContent,
+  list as contentList,
+  remove as contentRemove,
+  update as contentUpdate,
+  CollectionName,
+} from "./contentStore";
+import { deleteMediaByUrl, isSupported, MEDIA_ROOT, MediaKind, saveMedia } from "./mediaStore";
 
 dotenv.config();
 
@@ -85,8 +87,8 @@ function requireAdmin(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
-// Serve admin-uploaded sermon audio (persisted under data/media/audio).
-app.use("/media/audio", express.static(MEDIA_AUDIO_DIR));
+// Serve admin-uploaded media (audio + images) persisted under data/media.
+app.use("/media", express.static(MEDIA_ROOT));
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -588,46 +590,44 @@ const TOPICS = ["Faith", "Prayer", "Marriage", "Family", "Purpose", "Healing", "
 // In-memory contact inbox (resets on restart).
 const contactMessages: any[] = [];
 
-/* ------------------------------ API ROUTES ------------------------------ */
-
-// Public shape for a sermon card — strips internal upload bookkeeping.
-type PublicSermon = (typeof AUDIO_SERMONS)[number];
-function toPublicSermon(s: UploadedSermon): PublicSermon {
-  const { file, uploadedAt, ...rest } = s;
-  return rest;
-}
-/** Uploaded sermons (newest first) followed by the seeded demo sermons. */
-function allSermons(): PublicSermon[] {
-  return [...listSermons().map(toPublicSermon), ...AUDIO_SERMONS];
-}
-
-app.get("/api/meta", (_req, res) => {
-  const uploadedMinisters = listSermons().map((s) => s.minister);
-  const ministers = Array.from(new Set([...MINISTERS.map((m) => m.name), ...uploadedMinisters]));
-  res.json({
-    youtubeChannel: YOUTUBE_CHANNEL,
-    topics: TOPICS,
-    ministers,
-  });
+/**
+ * Seed the persistent content store from the demo defaults above. After first
+ * run, data/content/*.json is the source of truth that the admin dashboard
+ * edits — the arrays above only seed a brand-new install.
+ */
+initContent({
+  audioSermons: AUDIO_SERMONS,
+  writtenSermons: WRITTEN_SERMONS,
+  ebooks: EBOOKS,
+  podcasts: PODCASTS,
+  quotes: QUOTES,
+  ministers: MINISTERS,
+  musicMinisters: MUSIC_MINISTERS,
+  featuredVideos: FEATURED_VIDEOS,
 });
 
-app.get("/api/ministers", (_req, res) => res.json(MINISTERS));
-app.get("/api/music-ministers", (_req, res) => res.json(MUSIC_MINISTERS));
-app.get("/api/featured-videos", (_req, res) => res.json(FEATURED_VIDEOS));
+const str = (v: unknown) => (typeof v === "string" ? v : "").toLowerCase();
+
+/* ------------------------------ API ROUTES ------------------------------ */
+
+app.get("/api/meta", (_req, res) => {
+  const ministers = contentList("ministers").map((m) => m.name as string);
+  res.json({ youtubeChannel: YOUTUBE_CHANNEL, topics: TOPICS, ministers });
+});
+
+app.get("/api/ministers", (_req, res) => res.json(contentList("ministers")));
+app.get("/api/music-ministers", (_req, res) => res.json(contentList("musicMinisters")));
+app.get("/api/featured-videos", (_req, res) => res.json(contentList("featuredVideos")));
 
 app.get("/api/audio-sermons", (req, res) => {
   const { search, minister, topic } = req.query as Record<string, string>;
-  let result = allSermons();
+  let result = contentList("audioSermons");
   if (minister && minister !== "All") result = result.filter((s) => s.minister === minister);
   if (topic && topic !== "All") result = result.filter((s) => s.topic === topic);
   if (search) {
     const q = search.toLowerCase();
     result = result.filter(
-      (s) =>
-        s.title.toLowerCase().includes(q) ||
-        s.minister.toLowerCase().includes(q) ||
-        s.topic.toLowerCase().includes(q) ||
-        s.description.toLowerCase().includes(q)
+      (s) => str(s.title).includes(q) || str(s.minister).includes(q) || str(s.topic).includes(q) || str(s.description).includes(q)
     );
   }
   res.json(result);
@@ -635,37 +635,35 @@ app.get("/api/audio-sermons", (req, res) => {
 
 app.get("/api/written-sermons", (req, res) => {
   const { search, minister, topic } = req.query as Record<string, string>;
-  let result = [...WRITTEN_SERMONS];
+  let result = contentList("writtenSermons");
   if (minister && minister !== "All") result = result.filter((s) => s.minister === minister);
   if (topic && topic !== "All") result = result.filter((s) => s.topic === topic);
   if (search) {
     const q = search.toLowerCase();
-    result = result.filter(
-      (s) => s.title.toLowerCase().includes(q) || s.minister.toLowerCase().includes(q) || s.summary.toLowerCase().includes(q)
-    );
+    result = result.filter((s) => str(s.title).includes(q) || str(s.minister).includes(q) || str(s.summary).includes(q));
   }
   res.json(result);
 });
 
 app.get("/api/ebooks", (req, res) => {
   const { search, topic } = req.query as Record<string, string>;
-  let result = [...EBOOKS];
+  let result = contentList("ebooks");
   if (topic && topic !== "All") result = result.filter((b) => b.topic === topic);
   if (search) {
     const q = search.toLowerCase();
-    result = result.filter((b) => b.title.toLowerCase().includes(q) || b.author.toLowerCase().includes(q));
+    result = result.filter((b) => str(b.title).includes(q) || str(b.author).includes(q));
   }
   res.json(result);
 });
 
 app.get("/api/podcasts", (req, res) => {
   const { category } = req.query as Record<string, string>;
-  let result = [...PODCASTS];
+  let result = contentList("podcasts");
   if (category && category !== "All") result = result.filter((p) => p.category === category);
   res.json(result);
 });
 
-app.get("/api/quotes", (_req, res) => res.json(QUOTES));
+app.get("/api/quotes", (_req, res) => res.json(contentList("quotes")));
 
 app.post("/api/contact", (req, res) => {
   const { name, email, category, message } = req.body || {};
@@ -751,48 +749,92 @@ app.post("/api/me/history", requireUser, (req, res) => {
 
 /* ----------------------------- Admin routes ----------------------------- */
 
-// List all admin-uploaded sermons (for the management view).
-app.get("/api/admin/audio-sermons", requireAdmin, (_req, res) => {
-  res.json(listSermons());
-});
+// Whitelist of editable collections (guards the :collection route parameter).
+const EDITABLE: Record<string, CollectionName> = {
+  "audio-sermons": "audioSermons",
+  "written-sermons": "writtenSermons",
+  ebooks: "ebooks",
+  podcasts: "podcasts",
+  quotes: "quotes",
+  ministers: "ministers",
+  "music-ministers": "musicMinisters",
+  "featured-videos": "featuredVideos",
+};
+
+function resolveCollection(req: Request, res: Response): CollectionName | null {
+  const name = EDITABLE[req.params.collection];
+  if (!name) {
+    res.status(404).json({ error: "Unknown content type." });
+    return null;
+  }
+  return name;
+}
+
+// Fields whose value may be a stored /media URL we should clean up on change/delete.
+const MEDIA_FIELDS = ["audioUrl", "artwork", "image", "cover", "fileUrl"];
+
+function cleanupMedia(oldItem: Record<string, unknown> | undefined, nextItem?: Record<string, unknown>) {
+  if (!oldItem) return;
+  for (const field of MEDIA_FIELDS) {
+    const oldUrl = oldItem[field];
+    const newUrl = nextItem?.[field];
+    if (typeof oldUrl === "string" && oldUrl !== newUrl) deleteMediaByUrl(oldUrl);
+  }
+}
 
 /**
- * Upload a new sermon. The audio file is sent as the raw request body; sermon
- * metadata comes in as query parameters. Accepts up to ~512MB.
+ * Upload a media file (audio or image). The file is sent as the raw request
+ * body; ?kind=audio|image selects the bucket. Returns the public URL.
  */
 app.post(
-  "/api/admin/audio-sermons",
+  "/api/admin/upload",
   requireAdmin,
   express.raw({ type: () => true, limit: "512mb" }),
   (req, res) => {
-    const { title, minister, topic, description, duration, artwork } = req.query as Record<string, string>;
+    const kind = (req.query.kind === "image" ? "image" : "audio") as MediaKind;
     const mimeType = String(req.headers["content-type"] || "").split(";")[0].trim();
     const data = req.body as Buffer;
-
-    if (!title || !String(title).trim()) return res.status(400).json({ error: "A sermon title is required." });
-    if (!minister || !String(minister).trim()) return res.status(400).json({ error: "Please choose a minister." });
-    if (!Buffer.isBuffer(data) || data.length === 0) return res.status(400).json({ error: "No audio file was received." });
-    if (!isSupportedAudio(mimeType)) {
-      return res.status(415).json({ error: "Unsupported audio format. Please upload MP3, M4A, AAC, WAV or OGG." });
+    if (!Buffer.isBuffer(data) || data.length === 0) return res.status(400).json({ error: "No file was received." });
+    if (!isSupported(kind, mimeType)) {
+      const kinds = kind === "audio" ? "MP3, M4A, AAC, WAV or OGG" : "JPG, PNG, WebP, GIF or AVIF";
+      return res.status(415).json({ error: `Unsupported format. Please upload ${kinds}.` });
     }
-
-    const sermon = addSermon({
-      title: String(title),
-      minister: String(minister),
-      topic: String(topic || "Faith"),
-      description: String(description || ""),
-      duration: String(duration || ""),
-      artwork: artwork ? String(artwork) : undefined,
-      mimeType,
-      data,
-    });
-    res.json({ success: true, sermon });
+    const { url } = saveMedia(kind, mimeType, data);
+    res.json({ success: true, url });
   }
 );
 
-app.delete("/api/admin/audio-sermons/:id", requireAdmin, (req, res) => {
-  const ok = removeSermon(req.params.id);
-  if (!ok) return res.status(404).json({ error: "Sermon not found." });
+// List a collection (admin view — same data as public, unfiltered).
+app.get("/api/admin/content/:collection", requireAdmin, (req, res) => {
+  const name = resolveCollection(req, res);
+  if (name) res.json(contentList(name));
+});
+
+app.post("/api/admin/content/:collection", requireAdmin, (req, res) => {
+  const name = resolveCollection(req, res);
+  if (!name) return;
+  const data = (req.body || {}) as Record<string, unknown>;
+  if (!data || typeof data !== "object") return res.status(400).json({ error: "Invalid data." });
+  res.json({ success: true, item: contentCreate(name, data) });
+});
+
+app.put("/api/admin/content/:collection/:id", requireAdmin, (req, res) => {
+  const name = resolveCollection(req, res);
+  if (!name) return;
+  const existing = contentGet(name, req.params.id);
+  const patch = (req.body || {}) as Record<string, unknown>;
+  const updated = contentUpdate(name, req.params.id, patch);
+  if (!updated) return res.status(404).json({ error: "Item not found." });
+  cleanupMedia(existing, updated);
+  res.json({ success: true, item: updated });
+});
+
+app.delete("/api/admin/content/:collection/:id", requireAdmin, (req, res) => {
+  const name = resolveCollection(req, res);
+  if (!name) return;
+  const removed = contentRemove(name, req.params.id);
+  if (!removed) return res.status(404).json({ error: "Item not found." });
+  cleanupMedia(removed);
   res.json({ success: true });
 });
 

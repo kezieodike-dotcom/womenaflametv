@@ -56,19 +56,27 @@ export default function DailyQuotes() {
 
       {/* Featured quote */}
       {featured && (
-        <div className={`mt-8 overflow-hidden rounded-3xl bg-gradient-to-br ${GRADIENTS[featuredIdx % GRADIENTS.length]} p-8 text-white shadow-xl sm:p-12`}>
-          <QuoteIcon className="h-10 w-10 opacity-40" />
-          <p className="mt-4 font-serif text-2xl font-bold leading-snug sm:text-4xl">{featured.text}</p>
-          <p className="mt-6 text-sm font-semibold uppercase tracking-widest text-white/90">
-            {featured.author}{featured.reference ? ` · ${featured.reference}` : ""}
-          </p>
-          <div className="mt-6 flex gap-3">
-            <button onClick={() => share(featured)} className="flex items-center gap-2 rounded-full bg-white/20 px-4 py-2 text-sm font-bold backdrop-blur hover:bg-white/30">
-              <Share2 className="h-4 w-4" /> Share
-            </button>
-            <button onClick={() => setFeaturedIdx((i) => i + 1)} className="flex items-center gap-2 rounded-full bg-white/20 px-4 py-2 text-sm font-bold backdrop-blur hover:bg-white/30">
-              <RefreshCw className="h-4 w-4" /> Another
-            </button>
+        <div className={`relative mt-8 overflow-hidden rounded-3xl bg-gradient-to-br ${GRADIENTS[featuredIdx % GRADIENTS.length]} p-8 text-white shadow-xl sm:p-12`}>
+          {featured.image && (
+            <>
+              <img src={featured.image} alt="" className="absolute inset-0 h-full w-full object-cover" referrerPolicy="no-referrer" />
+              <div className="absolute inset-0 bg-gradient-to-br from-black/70 via-black/50 to-black/70" />
+            </>
+          )}
+          <div className="relative">
+            <QuoteIcon className="h-10 w-10 opacity-40" />
+            <p className="mt-4 font-serif text-2xl font-bold leading-snug sm:text-4xl">{featured.text}</p>
+            <p className="mt-6 text-sm font-semibold uppercase tracking-widest text-white/90">
+              {featured.author}{featured.reference ? ` · ${featured.reference}` : ""}
+            </p>
+            <div className="mt-6 flex gap-3">
+              <button onClick={() => share(featured)} className="flex items-center gap-2 rounded-full bg-white/20 px-4 py-2 text-sm font-bold backdrop-blur hover:bg-white/30">
+                <Share2 className="h-4 w-4" /> Share
+              </button>
+              <button onClick={() => setFeaturedIdx((i) => i + 1)} className="flex items-center gap-2 rounded-full bg-white/20 px-4 py-2 text-sm font-bold backdrop-blur hover:bg-white/30">
+                <RefreshCw className="h-4 w-4" /> Another
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -79,7 +87,10 @@ export default function DailyQuotes() {
 
       <div className="mt-8 columns-1 gap-6 sm:columns-2 lg:columns-3 [&>*]:mb-6">
         {filtered.map((q) => (
-          <figure key={q.id} className="card break-inside-avoid p-6">
+          <figure key={q.id} className="card break-inside-avoid overflow-hidden p-6">
+            {q.image && (
+              <img src={q.image} alt="" className="mb-4 -mx-6 -mt-6 h-40 w-[calc(100%+3rem)] object-cover" referrerPolicy="no-referrer" />
+            )}
             <QuoteIcon className="h-6 w-6 text-orange-400/60" />
             <blockquote className="mt-3 font-serif text-lg leading-relaxed text-neutral-800 dark:text-neutral-100">{q.text}</blockquote>
             <figcaption className="mt-4 flex items-center justify-between">

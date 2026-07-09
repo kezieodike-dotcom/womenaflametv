@@ -79,6 +79,7 @@ export interface Quote {
   author: string;
   reference?: string;
   theme: string;
+  image?: string;
 }
 
 export interface FeaturedVideo {
