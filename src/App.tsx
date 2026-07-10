@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { TabType } from "./types";
 import Header from "./components/Header";
 import Footer from "./components/Footer";
@@ -13,12 +13,24 @@ import Contact from "./components/Contact";
 import AdminDashboard from "./components/AdminDashboard";
 import AuthModal from "./components/AuthModal";
 import StickyPlayer from "./components/StickyPlayer";
+import NotificationConsent from "./components/NotificationConsent";
 import { usePlayer } from "./context/PlayerContext";
+
+const VALID_TABS = ["home", "about", "audio", "written", "ebooks", "podcasts", "quotes", "contact", "admin"];
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabType>("home");
   const [audioSearch, setAudioSearch] = useState("");
   const { current } = usePlayer();
+
+  // Open the right section when arriving from a notification click (/?tab=audio).
+  useEffect(() => {
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    if (tab && VALID_TABS.includes(tab)) {
+      setActiveTab(tab as TabType);
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, []);
 
   const navigate = (tab: string) => {
     setActiveTab(tab as TabType);
@@ -69,6 +81,7 @@ export default function App() {
       </div>
       <AuthModal />
       <StickyPlayer />
+      <NotificationConsent />
     </div>
   );
 }

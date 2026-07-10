@@ -27,6 +27,7 @@ import {
   CollectionName,
 } from "./contentStore";
 import { deleteMediaByUrl, isSupported, MEDIA_ROOT, MediaKind, saveMedia } from "./mediaStore";
+import { addSubscription, removeSubscription, sendToAll, subscriberCount, VAPID_PUBLIC_KEY } from "./pushStore";
 
 dotenv.config();
 
@@ -682,6 +683,27 @@ app.post("/api/contact", (req, res) => {
   res.json({ success: true, message: "Thank you — your message has been received. We reply within 48 hours." });
 });
 
+/* ------------------------- Push notifications --------------------------- */
+
+// The public VAPID key the browser needs to subscribe.
+app.get("/api/push/public-key", (_req, res) => res.json({ publicKey: VAPID_PUBLIC_KEY }));
+
+app.post("/api/push/subscribe", (req, res) => {
+  const sub = req.body;
+  if (!sub || !sub.endpoint) return res.status(400).json({ error: "Invalid subscription." });
+  addSubscription(sub);
+  res.json({ success: true });
+});
+
+app.post("/api/push/unsubscribe", (req, res) => {
+  const { endpoint } = req.body || {};
+  if (endpoint) removeSubscription(String(endpoint));
+  res.json({ success: true });
+});
+
+// How many browsers are subscribed (shown in the admin dashboard).
+app.get("/api/admin/push/count", requireAdmin, (_req, res) => res.json({ count: subscriberCount() }));
+
 /* ------------------------------ Auth routes ----------------------------- */
 
 app.post("/api/auth/register", (req, res) => {
@@ -810,12 +832,35 @@ app.get("/api/admin/content/:collection", requireAdmin, (req, res) => {
   if (name) res.json(contentList(name));
 });
 
+// Human-friendly labels + destination tab for push notifications per collection.
+const NOTIFY: Partial<Record<CollectionName, { label: string; tab: string; titleKey: string }>> = {
+  audioSermons: { label: "New audio sermon", tab: "audio", titleKey: "title" },
+  writtenSermons: { label: "New written sermon", tab: "written", titleKey: "title" },
+  ebooks: { label: "New e-book", tab: "ebooks", titleKey: "title" },
+  podcasts: { label: "New podcast", tab: "podcasts", titleKey: "name" },
+  quotes: { label: "New daily quote", tab: "quotes", titleKey: "text" },
+  featuredVideos: { label: "New video", tab: "home", titleKey: "title" },
+};
+
 app.post("/api/admin/content/:collection", requireAdmin, (req, res) => {
   const name = resolveCollection(req, res);
   if (!name) return;
   const data = (req.body || {}) as Record<string, unknown>;
   if (!data || typeof data !== "object") return res.status(400).json({ error: "Invalid data." });
-  res.json({ success: true, item: contentCreate(name, data) });
+  const item = contentCreate(name, data);
+
+  // Fire a push notification to subscribers for public-facing content.
+  const notify = NOTIFY[name];
+  if (notify) {
+    const title = String(item[notify.titleKey] || "").slice(0, 80) || "New content";
+    sendToAll({
+      title: notify.label,
+      body: title,
+      url: `/?tab=${notify.tab}`,
+      tag: name,
+    }).catch(() => {});
+  }
+  res.json({ success: true, item });
 });
 
 app.put("/api/admin/content/:collection/:id", requireAdmin, (req, res) => {

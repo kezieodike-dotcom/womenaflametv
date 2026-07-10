@@ -136,12 +136,24 @@ const SECTIONS: Section[] = [
 
 /* ------------------------------ Media upload ----------------------------- */
 
+const MIME_BY_EXT: Record<string, string> = {
+  mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", wav: "audio/wav", ogg: "audio/ogg", webm: "audio/webm",
+  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif", avif: "image/avif",
+};
+
+// Some browsers leave File.type empty (e.g. for .m4a) — fall back to the extension.
+function resolveMime(file: File, kind: "audio" | "image"): string {
+  if (file.type) return file.type;
+  const ext = file.name.split(".").pop()?.toLowerCase() || "";
+  return MIME_BY_EXT[ext] || (kind === "audio" ? "audio/mpeg" : "image/jpeg");
+}
+
 function uploadFile(kind: "audio" | "image", file: File, onProgress: (p: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `/api/admin/upload?kind=${kind}`);
     xhr.withCredentials = true;
-    xhr.setRequestHeader("Content-Type", file.type || (kind === "audio" ? "audio/mpeg" : "image/jpeg"));
+    xhr.setRequestHeader("Content-Type", resolveMime(file, kind));
     xhr.upload.onprogress = (ev) => ev.lengthComputable && onProgress(ev.loaded / ev.total);
     xhr.onload = () => {
       let data: any = {};
